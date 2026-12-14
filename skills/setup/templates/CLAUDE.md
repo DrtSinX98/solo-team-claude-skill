@@ -10,7 +10,7 @@ Owner: {{OWNER}}. Stack: {{STACK}}.
 
 ## 2. Read order at the start of a session
 
-`docs/TICKETS.md` (Now → Next → Blocked) → the sections of `docs/PRD.md`, `docs/TAD.md`, `docs/SECURITY.md`<!-- if ui --> and `docs/FRONTEND_SPECS.md`<!-- end --> that the ticket points to → the code the ticket touches. Read only what the ticket needs. Then state in two lines what you will do, and do it.
+`docs/TICKETS.md` (Now → Next → Blocked) → the sections of `docs/PRD.md`, `docs/TAD.md`, `docs/SECURITY.md`<!-- if ui --> and `docs/FRONTEND_SPECS.md`<!-- end --> that the ticket points to<!-- if research -->, and `docs/RESEARCH_MAP.md` for research work<!-- end --> → the code the ticket touches. Read only what the ticket needs. Then state in two lines what you will do, and do it.
 
 Claude Code's auto memory (`MEMORY.md`) holds what earlier sessions learned; where it disagrees with this file or `docs/`, these win.
 
@@ -25,7 +25,7 @@ Minimal scope, terse docs, no unrequested work. Offer extras in one line; don't 
 
 ## 4. Roles — the selected model plans, subagents work
 
-The model selected for the session is the **planner**. When work spans more than one file area, more than one role (write + review), or can run in parallel, the planner only: reads the ticket and docs, writes the plan, writes one brief per unit, launches the subagents (in parallel when units are independent), verifies their results by running the checks and reading the diff, updates `docs/TICKETS.md`, and reports. It writes code itself only for a trivial, single-file change that needs no review. The `orchestrator` skill describes the full procedure.
+The model selected for the session is the **planner**. When work spans more than one file area, more than one role (write + review), or can run in parallel, the planner only: reads the ticket and docs, writes the plan, writes one brief per unit, launches the subagents (in parallel when units are independent), verifies their results by running the checks and reading the diff, updates `docs/TICKETS.md`, and reports. It writes code itself only for a trivial, single-file change that needs no review. The `orchestrator` skill describes the full procedure.<!-- if research --> When the research path is unclear, the planner works as advisor with the `research-advisor` skill: options for the owner to decide, every claim sourced and checked.<!-- end -->
 
 | Agent | Model | Does |
 |---|---|---|
@@ -37,10 +37,11 @@ The model selected for the session is the **planner**. When work spans more than
 | `ui-reviewer` | sonnet | reviews UI code and screenshots against `docs/FRONTEND_SPECS.md`; findings only |
 <!-- end -->
 <!-- if research -->
+| `researcher` | sonnet | answers one research question from papers and the web, or fact-checks claims against their sources; every claim sourced, for and against |
 | `report-writer` | sonnet | writes result summaries, figures' captions and reports from finished runs; claims only what the data shows |
 <!-- end -->
 
-Coding agents (`code-writer`, `implementer`, `code-reviewer`) work under the `ponytail` skill (lean, tested code; `ponytail-review` for reviews). Everyone else (the planner, the `surveyor`<!-- if research -->, the `report-writer`<!-- end -->) doesn't use it: replies, plans, research and reports stay in normal prose. `.claude/settings.json` keeps ponytail off for the session and scopes it to those agents.
+Coding agents (`code-writer`, `implementer`, `code-reviewer`) work under the `ponytail` skill (lean, tested code; `ponytail-review` for reviews). Everyone else (the planner, the `surveyor`<!-- if research -->, the `researcher`, the `report-writer`<!-- end -->) doesn't use it: replies, plans, research and reports stay in normal prose. `.claude/settings.json` keeps ponytail off for the session and scopes it to those agents.
 
 Rules: a brief = goal, files allowed, constraints, acceptance, what not to do. Subagent output is a claim until the planner has run the checks. Every `code-writer` unit is followed by a `code-reviewer` pass<!-- if ui -->, every UI unit by a `ui-reviewer` pass<!-- end -->; findings go back to the writer, not into the planner's own edits. At most 4 subagents in parallel. Move a unit to a stronger model only after one failed attempt, and say so in the report.
 

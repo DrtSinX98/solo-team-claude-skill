@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up a research or engineering project for agent work. Writes CLAUDE.md, docs/PRD.md, docs/TAD.md, docs/SECURITY.md, docs/TICKETS.md, optionally docs/FRONTEND_SPECS.md, a subagent roster in .claude/agents/ and an optional secret-blocking pre-commit hook, then hands over a kickoff prompt. Use when the user runs /solo-team:setup, or asks to set up, bootstrap or onboard a project (new or existing) for Claude Code, agents or orchestration.
+description: Set up a research or engineering project for agent work. Writes CLAUDE.md, docs/PRD.md, docs/TAD.md, docs/SECURITY.md, docs/TICKETS.md, optionally docs/FRONTEND_SPECS.md and docs/RESEARCH_MAP.md, a subagent roster in .claude/agents/ and an optional secret-blocking pre-commit hook, then hands over a kickoff prompt. Use when the user runs /solo-team:setup, or asks to set up, bootstrap or onboard a project (new or existing) for Claude Code, agents or orchestration.
 argument-hint: "[research | engineering | both] [ui]"
 ---
 
@@ -51,9 +51,10 @@ For an **existing project**, list the files you will create and the diffs you wi
 | `docs/SECURITY.md` | `SECURITY.md` | always |
 | `docs/TICKETS.md` | `TICKETS.md` | always |
 | `docs/FRONTEND_SPECS.md` | `FRONTEND_SPECS.md` | the project has a UI |
+| `docs/RESEARCH_MAP.md` | `RESEARCH_MAP.md` | research or both (fill Goal from the PRD; leave the rest for `/solo-team:research-advisor`) |
 | `.claude/agents/surveyor.md`, `code-writer.md`, `implementer.md`, `code-reviewer.md` | `agents/` | always |
 | `.claude/agents/ui-reviewer.md` | `agents/ui-reviewer.md` | the project has a UI |
-| `.claude/agents/report-writer.md` | `agents/report-writer.md` | research or both |
+| `.claude/agents/researcher.md`, `report-writer.md` | `agents/researcher.md`, `agents/report-writer.md` | research or both |
 | `.claude/settings.json` | `settings.json` | always (if the file exists, merge the two `env` keys into it as a proposed diff) |
 | `.githooks/pre-commit` | `pre-commit` | the user wants it (default yes when secrets are involved) |
 

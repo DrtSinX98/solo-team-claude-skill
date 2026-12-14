@@ -1,6 +1,6 @@
 {
   "name": "solo-team",
-  "version": "0.2.0",
-  "description": "Set up any research or engineering project for agent work (CLAUDE.md, PRD, TAD, SECURITY, TICKETS, optional FRONTEND_SPECS, a subagent roster) and run sessions as a planner with cheaper subagents.",
+  "version": "0.3.0",
+  "description": "Set up any research or engineering project for agent work (CLAUDE.md, PRD, TAD, SECURITY, TICKETS, optional FRONTEND_SPECS, a subagent roster) run sessions as a planner with cheaper subagents, and advise on research with options, sourced evidence and bias checks.",
   "keywords": ["agents", "orchestration", "subagents", "project-setup", "claude-md", "prd", "tickets"]
 }

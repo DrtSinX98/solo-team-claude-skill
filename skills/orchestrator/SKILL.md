@@ -72,7 +72,7 @@ A role the run needs and the project lacks gets a definition file in `.claude/ag
 
 **Plan** (post it before spawning): the units, their order and which run in parallel, the agent and model for each, the acceptance check for each, the risks. At most 4 subagents at once.
 
-**Brief** each unit from `${CLAUDE_SKILL_DIR}/templates/brief.md`. Code units go to the coding agents, which work under the `ponytail` skill; never ask the planner, surveyor or report writer to use it, and never ask for ponytail-style prose in a reply. A brief is self-contained, because the subagent sees nothing else: task, the minimal context, exact paths to read, exact paths it may write, constraints, acceptance, what not to do, the return block. Never "as discussed".
+**Brief** each unit from `${CLAUDE_SKILL_DIR}/templates/brief.md`. Research questions go to `researcher` (and research direction to the `research-advisor` skill, not to a subagent). Code units go to the coding agents, which work under the `ponytail` skill; never ask the planner, surveyor or report writer to use it, and never ask for ponytail-style prose in a reply. A brief is self-contained, because the subagent sees nothing else: task, the minimal context, exact paths to read, exact paths it may write, constraints, acceptance, what not to do, the return block. Never "as discussed".
 
 Continue a subagent with `SendMessage` while its context is still valid; respawning pays the cold start again.
 
