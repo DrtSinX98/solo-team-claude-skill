@@ -1,0 +1,6 @@
+{
+  "name": "solo-team",
+  "version": "0.1.0",
+  "description": "Set up any research or engineering project for agent work (CLAUDE.md, PRD, TAD, SECURITY, TICKETS, optional FRONTEND_SPECS, a subagent roster) and run sessions as a planner with cheaper subagents.",
+  "keywords": ["agents", "orchestration", "subagents", "project-setup", "claude-md", "prd", "tickets"]
+}

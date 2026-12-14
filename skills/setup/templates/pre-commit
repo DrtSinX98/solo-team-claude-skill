@@ -1,0 +1,18 @@
+#!/bin/sh
+# Blocks secrets and per-machine files from being committed.
+# One-time setup per clone: git config core.hooksPath .githooks
+fail() { echo "pre-commit: $1" >&2; exit 1; }
+
+# Files that must never be committed (extended regex on the staged path).
+BLOCKED='(^|/)(\.env|\.env\..*|{{BLOCKED_FILES_REGEX}})$'
+
+names() { git diff --cached --name-only -z --diff-filter=ACMR "$@"; }
+
+bad=$(names | tr '\0' '\n' | grep -E "$BLOCKED" | grep -vE '(^|/)\.env\.example$' | head -n 1)
+[ -z "$bad" ] || fail "this file must not be committed: $bad"
+
+# API key and token patterns in added lines (split so this file does not match itself).
+key='sk-ant''-[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}|AIza''[0-9A-Za-z_-]{30,}|gh[pousr]_''[A-Za-z0-9]{30,}|AKIA''[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE ''KEY-----'
+git diff --cached -U0 | grep -Eq "^\+.*($key)" && fail "API key, token or private key pattern in staged changes"
+
+exit 0
