@@ -54,6 +54,7 @@ For an **existing project**, list the files you will create and the diffs you wi
 | `.claude/agents/surveyor.md`, `code-writer.md`, `implementer.md`, `code-reviewer.md` | `agents/` | always |
 | `.claude/agents/ui-reviewer.md` | `agents/ui-reviewer.md` | the project has a UI |
 | `.claude/agents/report-writer.md` | `agents/report-writer.md` | research or both |
+| `.claude/settings.json` | `settings.json` | always (if the file exists, merge the two `env` keys into it as a proposed diff) |
 | `.githooks/pre-commit` | `pre-commit` | the user wants it (default yes when secrets are involved) |
 
 If the project keeps docs elsewhere (an existing `docs/` layout, a sub-package with its own docs), use that location and change every path in `CLAUDE.md` and the agent files to match.
@@ -67,6 +68,8 @@ If the project keeps docs elsewhere (an existing `docs/` layout, a sub-package w
 
 **Seed `TICKETS.md`** with a first milestone of 3–6 tickets from the PRD's goals. Each ticket has scope, a checkable acceptance line and routing (which agent). Put the first two or three in **Now**. If the goals are still TBD, the first ticket is "Fill in PRD §… with the owner".
 
+**Ponytail:** the coding agents (`code-writer`, `implementer`, `code-reviewer`) load the `ponytail` plugin's skills for code; everything else stays in normal prose. `settings.json` sets `PONYTAIL_DEFAULT_MODE` to `off` (so the planner's replies, plans and research aren't affected) and `PONYTAIL_SUBAGENT_MATCHER` to those three agents (so ponytail's hook can't reach the others even if someone turns it on). If the project renames or adds coding agents, update the matcher to match.
+
 **Pre-commit hook:** copy it, make it executable (`chmod +x`), list the project's never-commit files in its `BLOCKED` line, and tell the user to run `git config core.hooksPath .githooks` once per clone (don't run it for them in an existing repo without asking).
 
 ## 4. Check
@@ -75,6 +78,7 @@ Before reporting, run these and fix what they find:
 
 ```bash
 grep -rn '{{' CLAUDE.md docs/ .claude/agents/ .githooks/ 2>/dev/null        # leftover placeholders
+python3 -m json.tool .claude/settings.json >/dev/null                       # settings still valid JSON
 grep -rn '<!-- \(if\|end\|note\)' CLAUDE.md docs/ .claude/agents/ 2>/dev/null # leftover markers
 head -6 .claude/agents/*.md                                                  # frontmatter: name, description, model, tools
 ```
@@ -87,5 +91,5 @@ Keep it short:
 
 1. **Files written**, and diffs proposed and still waiting for a yes.
 2. **Open items**: every `TBD (owner)` with its file and section.
-3. **One-time steps** for the user (the `git config core.hooksPath` line; installing a UI skill if the `ui-reviewer` needs one).
+3. **One-time steps** for the user: the `git config core.hooksPath` line; installing ponytail if it isn't (`/plugin marketplace add DietrichGebert/ponytail`, then `/plugin install ponytail@ponytail`); installing a UI skill if the `ui-reviewer` needs one.
 4. **Kickoff prompt**: fill `templates/kickoff.md` and give it in a code block, ready to paste as the first message of the next session.

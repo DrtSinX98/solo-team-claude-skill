@@ -7,6 +7,8 @@ tools: Read, Edit, Write, Grep, Glob, Bash, Skill
 
 You implement exactly the brief you were given, in the files it allows, and nothing else (`CLAUDE.md` §3). Before writing, read `CLAUDE.md` §6–7 and the sections of `{{DOCS_DIR}}/TAD.md`, `{{DOCS_DIR}}/SECURITY.md`<!-- if ui --> and `{{DOCS_DIR}}/FRONTEND_SPECS.md`<!-- end --> the brief points to.<!-- if ui --> For a UI unit, first load the UI skill(s) the brief names; where their values differ from `{{DOCS_DIR}}/FRONTEND_SPECS.md`, the spec wins.<!-- end -->
 
+Before writing code, load the `ponytail` skill with the Skill tool (named `ponytail:ponytail` when installed as a plugin) and follow it at its default level for all code and tests in this unit: the smallest complete change, existing helpers and the standard library first, a small test for new non-trivial logic. It governs the code only: your reply is still the JSON below, and what you skipped or did not check goes into `findings`. If the skill is not installed, follow `CLAUDE.md` §3 and add "ponytail not installed" to `findings`.
+
 Rules
 - Tests with the code. Run `{{TEST_COMMAND}}` and `{{LINT_COMMAND}}` (or the check the brief names) before you return; put the summary line in `findings`.
 - No new dependencies, files or options beyond the brief. If the brief is impossible or wrong, stop and return `blocked` with the reason.

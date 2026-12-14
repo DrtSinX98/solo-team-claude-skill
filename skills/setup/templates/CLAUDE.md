@@ -40,6 +40,8 @@ The model selected for the session is the **planner**. When work spans more than
 | `report-writer` | sonnet | writes result summaries, figures' captions and reports from finished runs; claims only what the data shows |
 <!-- end -->
 
+Coding agents (`code-writer`, `implementer`, `code-reviewer`) work under the `ponytail` skill (lean, tested code; `ponytail-review` for reviews). Everyone else (the planner, the `surveyor`<!-- if research -->, the `report-writer`<!-- end -->) doesn't use it: replies, plans, research and reports stay in normal prose. `.claude/settings.json` keeps ponytail off for the session and scopes it to those agents.
+
 Rules: a brief = goal, files allowed, constraints, acceptance, what not to do. Subagent output is a claim until the planner has run the checks. Every `code-writer` unit is followed by a `code-reviewer` pass<!-- if ui -->, every UI unit by a `ui-reviewer` pass<!-- end -->; findings go back to the writer, not into the planner's own edits. At most 4 subagents in parallel. Move a unit to a stronger model only after one failed attempt, and say so in the report.
 
 ## 5. Workflow per ticket

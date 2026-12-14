@@ -13,6 +13,8 @@ Set up any research or engineering project so Claude Code can work in it as a pl
 
 `surveyor` (haiku, read-only) · `code-writer` · `implementer` · `code-reviewer` (sonnet), plus `ui-reviewer` for projects with a UI and `report-writer` for research projects. Every subagent returns a compact JSON reply; reviewers report defects and never fix them.
 
+Coding agents (`code-writer`, `implementer`, `code-reviewer`) use the [ponytail](https://github.com/DietrichGebert/ponytail) skills for lean, tested code; the planner, research and reports stay in normal prose (the generated `.claude/settings.json` keeps ponytail off for the session and scoped to those agents).
+
 ## After setup
 
-Run `git config core.hooksPath .githooks` once per clone if you kept the pre-commit hook, then paste the kickoff prompt into a new session.
+Install ponytail once (`/plugin marketplace add DietrichGebert/ponytail`, `/plugin install ponytail@ponytail`). Run `git config core.hooksPath .githooks` once per clone if you kept the pre-commit hook, then paste the kickoff prompt into a new session.
