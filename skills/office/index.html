@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>solo-team office</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1d24; overflow: hidden; }
+  canvas { display: block; margin: 0 auto; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk"></canvas>
+<script>
+"use strict";
+// ---------- constants ----------
+const T = 16, MW = 22, MH = 15;                 // tile size and map size in tiles
+const POLL_MS = 1000, STEP_MS = 140;
+const FONT = '"SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
+const STATE_COL = { working: "#4fd1c5", waiting: "#f6ad55", done: "#68d391", partial: "#f6e05e", blocked: "#fc8181", idle: "#b4b9c6" };
+const SHIRTS = ["#5b7cfa", "#e5734f", "#3fae7a", "#b066d6", "#d8a23a", "#3aa6c9", "#d6587e", "#7d8b99", "#6aa84f", "#c7743a", "#4d6bd1", "#a3537a"];
+const HAIRS = ["#3b2a20", "#1f1f24", "#7a4b2a", "#c79a4a", "#5a3a5e", "#8a8f99"];
+
+const cv = document.getElementById("c"), cx = cv.getContext("2d");
+const world = document.createElement("canvas"); world.width = MW * T; world.height = MH * T;
+const wx = world.getContext("2d");
+const bg = document.createElement("canvas"); bg.width = MW * T; bg.height = MH * T;
+const bx = bg.getContext("2d");
+
+let S = 3;                     // screen pixels per world pixel
+let state = null, offline = false, mapKey = "";
+let map = [], desks = [], boards = [];
+const player = { x: 14, y: 13, px: 14 * T, py: 13 * T, dir: "up", moving: false, t0: 0, fx: 14, fy: 13, step: 0 };
+const keys = new Set();
+let dialog = null;             // { pages: [[lines]], page, chars }
+let tick = 0;
+
+// ---------- small helpers ----------
+const hash = s => { let h = 7; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function dur(sec) { sec = Math.max(0, Math.round(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m ? `${m}m ${s}s` : `${s}s`; }
+function wrap(text, n) {
+  const out = []; let line = "";
+  for (const w of String(text || "").split(/\s+/)) {
+    if ((line + " " + w).trim().length > n) { if (line) out.push(line); line = w; } else line = (line + " " + w).trim();
+  }
+  if (line) out.push(line);
+  return out.length ? out : [""];
+}
+
+// ---------- sprites (original pixel art, drawn from strings) ----------
+const BODY_FRONT = [
+  "....hhhh....", "...hhhhhh...", "...hssssh...", "...sessesg..", "...ssssss...", "....ssss....",
+  "..cccccccc..", ".scccccccs..", ".scccccccs..", "..cccccccc..", "...pp..pp...", "...pp..pp...", "...bb..bb..."];
+const BODY_BACK = [
+  "....hhhh....", "...hhhhhh...", "...hhhhhh...", "...hhhhhh...", "...shhhhs...", "....ssss....",
+  "..cccccccc..", ".scccccccs..", ".scccccccs..", "..cccccccc..", "...pp..pp...", "...pp..pp...", "...bb..bb..."];
+const BODY_SIDE = [
+  "....hhhh....", "...hhhhhh...", "...hhssss...", "...hhsses...", "...hssssss..", "....ssss....",
+  "...cccccc...", "...cccccc...", "...csccccc..", "...cccccc...", "....pppp....", "....pp.pp...", "....bb.bb..."];
+const SEATED = [
+  "....hhhh....", "...hhhhhh...", "...hssssh...", "...sessesg..", "...ssssss...", "....ssss....",
+  "..cccccccc..", ".scccccccs..", "ssccccccccss"];
+function drawSprite(g, rows, x, y, pal, flip, legShift) {
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      let ch = rows[r][c];
+      if (ch === "." ) continue;
+      if (ch === "g") ch = "s";
+      const col = pal[ch]; if (!col) continue;
+      let dx = flip ? rows[r].length - 1 - c : c, dy = r;
+      if (legShift && r >= 10) dx += (c < 6 ? -legShift : legShift);
+      g.fillStyle = col; g.fillRect(x + dx, y + dy, 1, 1);
+    }
+  }
+}
+function palette(name, isPlayer) {
+  const h = hash(name);
+  return { h: isPlayer ? "#2b2b33" : HAIRS[h % HAIRS.length], s: "#f1c9a5", e: "#2a2230",
+           c: isPlayer ? "#e0603a" : SHIRTS[h % SHIRTS.length], p: "#3c4257", b: "#22242c", r: "#2f8f8a" };
+}
+
+// ---------- map ----------
+function buildMap() {
+  const nAgents = state ? state.agents.length : 0, research = !!(state && state.research);
+  map = Array.from({ length: MH }, (_, y) => Array.from({ length: MW }, (_, x) => {
+    if (y <= 1 || x === 0 || x === MW - 1 || y === MH - 1) return "W";
+    return "F";
+  }));
+  map[MH - 1][14] = "D";                                     // entrance
+  for (let y = 2; y <= 7; y++) map[y][7] = "W";              // planner room walls
+  for (let x = 1; x <= 7; x++) map[7][x] = "W";
+  map[7][3] = "F"; map[7][4] = "F";                          // planner room door
+  for (let x = 1; x <= 6; x++) for (let y = 2; y <= 6; y++) map[y][x] = "C";  // carpet
+  desks = [{ name: "planner", planner: true, sx: 3, sy: 3, dx: 3, dy: 4 }];
+  map[3][3] = "S"; map[4][3] = "K";
+  const cols = [10, 13, 16, 19], rows = [4, 8, 12];
+  let i = 0;
+  for (const dy of rows) for (const dxx of cols) {
+    if (i >= Math.min(nAgents, 12)) break;
+    const a = state.agents[i++];
+    desks.push({ name: a.name, sx: dxx, sy: dy - 1, dx: dxx, dy });
+    map[dy - 1][dxx] = "S"; map[dy][dxx] = "K";
+  }
+  boards = [{ kind: "tickets", x: 9, w: 4 }];
+  if (research) boards.push({ kind: "research", x: 15, w: 4 });
+  for (const b of boards) for (let x = b.x; x < b.x + b.w; x++) map[1][x] = b.kind === "tickets" ? "B" : "R";
+  for (const [x, y] of [[8, 2], [20, 2], [1, 13], [20, 13], [6, 2]]) if (map[y][x] === "F" || map[y][x] === "C") map[y][x] = "P";
+  map[13][8] = "Q";                                          // water cooler
+  drawStatic();
+}
+const solid = (x, y) => x < 0 || y < 0 || x >= MW || y >= MH || "WSKPQBRD".includes(map[y][x]) && !(map[y][x] === "D");
+
+function drawStatic() {
+  const g = bx;
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    const t = map[y][x], X = x * T, Y = y * T;
+    if (t === "W" || t === "B" || t === "R") {
+      g.fillStyle = y <= 1 ? "#cfc6b8" : "#8b8478"; g.fillRect(X, Y, T, T);
+      if (y === 1) { g.fillStyle = "#a89f91"; g.fillRect(X, Y + 12, T, 4); }
+      if (y === 0) { g.fillStyle = "#e6ded1"; g.fillRect(X, Y + 2, T, 3); }
+    } else if (t === "C") {
+      g.fillStyle = (x + y) % 2 ? "#6a4b6e" : "#71517a"; g.fillRect(X, Y, T, T);
+    } else {
+      g.fillStyle = (x + y) % 2 ? "#e8dcc4" : "#e1d4ba"; g.fillRect(X, Y, T, T);
+      g.fillStyle = "#d6c8ab"; g.fillRect(X, Y + T - 1, T, 1);
+    }
+    if (t === "D") { g.fillStyle = "#6b4e33"; g.fillRect(X + 1, Y, T - 2, T); g.fillStyle = "#c79a4a"; g.fillRect(X + 11, Y + 7, 2, 2); }
+    if (t === "P") {   // plant
+      g.fillStyle = "#8a5a3a"; g.fillRect(X + 5, Y + 10, 6, 5);
+      g.fillStyle = "#3f8f4f"; g.fillRect(X + 3, Y + 3, 10, 8); g.fillStyle = "#5fb36a"; g.fillRect(X + 5, Y + 1, 6, 6);
+    }
+    if (t === "Q") {   // water cooler
+      g.fillStyle = "#cfd8e3"; g.fillRect(X + 4, Y + 6, 8, 9); g.fillStyle = "#7fb8e6"; g.fillRect(X + 5, Y, 6, 7);
+    }
+  }
+  for (const b of boards) {          // cork boards on the top wall
+    const X = b.x * T, Y = 0;
+    g.fillStyle = "#6b4e33"; g.fillRect(X + 2, Y + 3, b.w * T - 4, 24);
+    g.fillStyle = b.kind === "tickets" ? "#c49a6c" : "#9fb5a0"; g.fillRect(X + 4, Y + 5, b.w * T - 8, 20);
+  }
+  for (const d of desks) drawChair(g, d.sx, d.sy);
+}
+function drawChair(g, x, y) { const X = x * T, Y = y * T; g.fillStyle = "#3c4257"; g.fillRect(X + 4, Y + 4, 8, 8); g.fillStyle = "#545b74"; g.fillRect(X + 3, Y + 2, 10, 4); }
+function drawDesk(g, d, screen) {
+  const X = d.dx * T, Y = d.dy * T;
+  g.fillStyle = "#8a5a3a"; g.fillRect(X - 3, Y + 1, T + 6, 11);
+  g.fillStyle = "#a8714a"; g.fillRect(X - 3, Y + 1, T + 6, 3);
+  g.fillStyle = "#6b4530"; g.fillRect(X - 2, Y + 12, 2, 4); g.fillRect(X + T, Y + 12, 2, 4);
+  // laptop on the right of the desk, seen from behind; its glow shows the state
+  g.fillStyle = "#2a2d38"; g.fillRect(X + 10, Y - 4, 9, 7);
+  g.fillStyle = screen; g.fillRect(X + 10, Y - 5, 9, 1); g.fillRect(X + 11, Y + 3, 7, 1);
+  g.fillStyle = "#c8ccd6"; g.fillRect(X + 13, Y - 2, 3, 2);
+}
+
+// ---------- state helpers ----------
+function runsFor(name) { return state ? state.live.filter(r => r.type === name) : []; }
+function deskState(d) {
+  if (!state) return { state: "idle" };
+  if (d.planner) return state.planner;
+  const rs = runsFor(d.name);
+  if (!rs.length) return { state: "idle" };
+  const rank = { waiting: 0, working: 1, blocked: 2, partial: 3, done: 4 };
+  return rs.slice().sort((a, b) => rank[a.state] - rank[b.state])[0];
+}
+
+// ---------- input ----------
+const DIRS = { ArrowUp: "up", w: "up", W: "up", ArrowDown: "down", s: "down", S: "down", ArrowLeft: "left", a: "left", A: "left", ArrowRight: "right", d: "right", D: "right" };
+addEventListener("keydown", e => {
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
+  if (dialog) {
+    if (e.key === "Escape") dialog = null;
+    else if (e.key === "e" || e.key === "E" || e.key === " " || e.key === "Enter") advanceDialog();
+    return;
+  }
+  if (DIRS[e.key]) keys.add(DIRS[e.key]);
+  if (e.key === "e" || e.key === "E" || e.key === " " || e.key === "Enter") interact();
+});
+addEventListener("keyup", e => { if (DIRS[e.key]) keys.delete(DIRS[e.key]); });
+addEventListener("blur", () => keys.clear());
+
+const DV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+function updatePlayer(now) {
+  if (player.moving) {
+    const k = clamp((now - player.t0) / STEP_MS, 0, 1);
+    player.px = (player.fx + (player.x - player.fx) * k) * T;
+    player.py = (player.fy + (player.y - player.fy) * k) * T;
+    if (k >= 1) player.moving = false;
+    return;
+  }
+  if (dialog) return;
+  const want = ["up", "down", "left", "right"].find(d => keys.has(d));
+  if (!want) return;
+  player.dir = want;
+  const [dx, dy] = DV[want], nx = player.x + dx, ny = player.y + dy;
+  if (solid(nx, ny)) return;
+  player.fx = player.x; player.fy = player.y; player.x = nx; player.y = ny;
+  player.moving = true; player.t0 = now; player.step++;
+}
+
+// ---------- dialogue ----------
+function openDialog(pages) { dialog = { pages: pages.filter(p => p.length), page: 0, chars: 0 }; }
+function advanceDialog() {
+  const full = dialog.pages[dialog.page].join("\n").length;
+  if (dialog.chars < full) { dialog.chars = full; return; }
+  dialog.page++; dialog.chars = 0;
+  if (dialog.page >= dialog.pages.length) dialog = null;
+}
+function interact() {
+  const [dx, dy] = DV[player.dir], tx = player.x + dx, ty = player.y + dy;
+  const d = desks.find(d => (d.dx === tx && d.dy === ty) || (d.sx === tx && d.sy === ty));
+  if (d) return openDialog(agentPages(d));
+  const t = map[ty] && map[ty][tx];
+  if (t === "B" || (ty === 1 && boards.some(b => tx >= b.x && tx < b.x + b.w && b.kind === "tickets"))) return openDialog(ticketPages());
+  if (t === "R") return openDialog(researchPages());
+  if (t === "Q") return openDialog([["The water cooler hums.", "Nobody here has time for small talk."]]);
+  if (t === "P") return openDialog([["A very patient plant."]]);
+  if (t === "D") return openDialog([["The door out. The agents keep working", "whether you watch or not."]]);
+}
+const W = 46;   // characters per dialogue line
+function agentPages(d) {
+  if (!state) return [["Connecting to the office…"]];
+  if (d.planner) {
+    const p = state.planner, pages = [];
+    pages.push([`PLANNER · main session`, ...wrap(stateLine(p), W)]);
+    if (p.note) pages.push(["It needs you:", ...wrap(p.note, W)]);
+    if (p.recent && p.recent.length) pages.push(["Recent:", ...p.recent.slice().reverse().map(a => "· " + a.slice(0, W - 2))]);
+    return pages;
+  }
+  const a = state.agents.find(x => x.name === d.name) || { name: d.name }, rs = runsFor(d.name), last = state.last[d.name];
+  const desc = wrap((a.description || "").split(/\.\s/)[0], W), cut = desc.length > 2;
+  const head = [`${d.name.toUpperCase()}${a.model ? " · " + a.model : ""}`, ...desc.slice(0, 2).map((l, i) => cut && i === 1 ? l.slice(0, W - 1) + "…" : l)];
+  const pages = [head];
+  if (!rs.length) {
+    pages[0].push("Nobody at this desk right now.");
+    if (last) pages.push(...resultPages(last, "Last run"));
+    return pages;
+  }
+  if (rs.length > 1) pages[0].push(`${rs.length} of them are working right now.`);
+  for (const r of rs) {
+    const p = [...wrap(stateLine(r), W)];
+    if (r.task) p.push(...wrap("Task: " + r.task, W).slice(0, 3));
+    pages.push(p);
+    if (r.recent.length) pages.push(["Recent:", ...r.recent.slice().reverse().map(x => "· " + x.slice(0, W - 2))]);
+    if (r.result) pages.push(...resultPages(r, "Result"));
+  }
+  return pages;
+}
+function stateLine(r) {
+  const since = r.start || r.since, now = state.now;
+  const t = r.state === "working" || r.state === "waiting" ? (since ? " for " + dur(now - since) : "") : "";
+  const label = { working: "Working", waiting: "Waiting for you", done: "Done", partial: "Partly done", blocked: "Blocked", idle: "Idle" }[r.state] || r.state;
+  return `${label}${t}${r.action && r.state !== "idle" ? " — " + r.action : ""}`;
+}
+function resultPages(r, title) {
+  const res = r.result || {}, out = [];
+  const p = [`${title}: ${(res.status || r.state || "done").toUpperCase()}${r.end ? " · " + dur(state.now - r.end) + " ago" : ""}`];
+  if (res.blocker) p.push(...wrap("Blocker: " + res.blocker, W).slice(0, 2));
+  (res.findings || []).slice(0, 3).forEach(f => p.push(...wrap("· " + f, W).slice(0, 2)));
+  if (res.text) p.push(...wrap(res.text, W).slice(0, 3));
+  out.push(p.slice(0, 5));
+  const defs = res.defects || [];
+  if (defs.length) out.push([`Defects (${defs.length}):`, ...defs.slice(0, 4).map(d => `· [${d.sev || "?"}] ${(d.what || "").slice(0, W - 8)}`)]);
+  return out;
+}
+function ticketPages() {
+  const t = state && state.tickets;
+  if (!t) return [["The ticket board is empty.", "No docs/TICKETS.md in this project yet."]];
+  const pages = [];
+  for (const sec of ["Now", "Next", "Blocked", "Done"]) {
+    const items = t[sec] || [];
+    if (!items.length) continue;
+    pages.push([`${sec.toUpperCase()} (${items.length})`, ...items.slice(0, 4).map(i => "· " + i.slice(0, W - 2))]);
+  }
+  return pages.length ? pages : [["No tickets on the board."]];
+}
+function researchPages() {
+  const r = state && state.research;
+  if (!r) return [["No research map yet."]];
+  const pages = [];
+  if (r.stages.length) pages.push(["RESEARCH MAP · stages", ...r.stages.slice(0, 4).map(s => "· " + s.slice(0, W - 2))]);
+  if (r.questions.length) pages.push(["Open questions", ...r.questions.map(q => "· " + q.slice(0, W - 2))]);
+  return pages.length ? pages : [["The research map is still blank."]];
+}
+
+// ---------- drawing ----------
+function drawWorld(now) {
+  const g = wx;
+  g.drawImage(bg, 0, 0);
+  // board notes (one paper per Now ticket / stage)
+  for (const b of boards) {
+    const n = b.kind === "tickets" ? ((state && state.tickets && (state.tickets.Now || []).length) || 0) : ((state && state.research && state.research.stages.length) || 0);
+    for (let i = 0; i < Math.min(n, 8); i++) {
+      g.fillStyle = ["#fff6c8", "#ffffff", "#ffd9d0", "#d9f0ff"][i % 4];
+      g.fillRect(b.x * T + 6 + (i % 4) * 13, 7 + Math.floor(i / 4) * 9, 9, 7);
+    }
+  }
+  const order = [];
+  for (const d of desks) order.push({ y: d.sy * T, draw: () => drawDeskAndAgent(g, d, now) });
+  order.push({ y: player.py + 1, draw: () => drawPlayer(g, now) });
+  order.sort((a, b) => a.y - b.y).forEach(o => o.draw());
+}
+function drawDeskAndAgent(g, d, now) {
+  const st = deskState(d), s = st.state;
+  if (s !== "idle") {
+    const bob = s === "working" ? ((Math.floor(now / 180) + d.dx) % 2) : 0;
+    const X = d.sx * T - 2, Y = d.sy * T + 5;
+    drawSprite(g, SEATED, X, Y - bob, palette(d.name, false), false, 0);
+    if (s === "working") {      // hands on keyboard
+      g.fillStyle = "#f1c9a5"; g.fillRect(X + (bob ? 1 : 2), Y + 9, 2, 2); g.fillRect(X + (bob ? 9 : 8), Y + 9, 2, 2);
+    }
+  }
+  let screen = "#1d2130";
+  if (s === "working") screen = (Math.floor(now / 300) + d.dx) % 3 ? "#4fd1c5" : "#3bb3a9";
+  else if (s === "waiting") screen = Math.floor(now / 400) % 2 ? "#f6ad55" : "#c98a3e";
+  else if (s === "done") screen = "#68d391";
+  else if (s === "partial") screen = "#f6e05e";
+  else if (s === "blocked") screen = "#fc8181";
+  drawDesk(g, d, screen);
+}
+function drawPlayer(g, now) {
+  const pal = palette("you", true), X = Math.round(player.px) + 2, Y = Math.round(player.py) + 1;
+  const walk = player.moving ? (player.step % 2 ? 1 : -1) : 0;
+  const rows = player.dir === "up" ? BODY_BACK : player.dir === "down" ? BODY_FRONT : BODY_SIDE;
+  g.fillStyle = "rgba(0,0,0,0.18)"; g.fillRect(X + 2, Y + 13, 8, 2);
+  drawSprite(g, rows, X, Y, pal, player.dir === "left", walk);
+  g.fillStyle = pal.r; g.fillRect(X + 3, Y - 1, 6, 2);           // cap
+  if (player.dir !== "up") { const cx0 = player.dir === "left" ? X + 1 : player.dir === "right" ? X + 7 : X + 4; g.fillRect(cx0, Y + 1, 4, 1); }
+}
+
+function bubble(text, wxp, wyp, col) {        // speech bubble above a world point, drawn at screen scale
+  const fs = Math.max(11, Math.round(S * 3.6)); cx.font = `600 ${fs}px ${FONT}`;
+  const w = cx.measureText(text).width + fs, h = fs * 1.7, x = clamp(wxp * S - w / 2, 4, cv.width - w - 4), y = wyp * S - h - 6;
+  cx.fillStyle = "#fffdf6"; cx.strokeStyle = col || "#2a2d38"; cx.lineWidth = Math.max(2, S * 0.7);
+  roundRect(x, y, w, h, fs * 0.35); cx.fill(); cx.stroke();
+  cx.fillStyle = "#22242c"; cx.textBaseline = "middle"; cx.fillText(text, x + fs / 2, y + h / 2 + 1);
+}
+function roundRect(x, y, w, h, r) { cx.beginPath(); cx.moveTo(x + r, y); cx.arcTo(x + w, y, x + w, y + h, r); cx.arcTo(x + w, y + h, x, y + h, r); cx.arcTo(x, y + h, x, y, r); cx.arcTo(x, y, x + w, y, r); cx.closePath(); }
+
+function drawOverlay(now) {
+  // name plates and bubbles
+  const small = Math.max(10, Math.round(S * 3.2));
+  for (const d of desks) {
+    const st = deskState(d), s = st.state, cxw = d.dx * T + T / 2;
+    cx.font = `600 ${small}px ${FONT}`; cx.textAlign = "center"; cx.textBaseline = "top";
+    const label = d.planner ? "planner" : d.name, n = d.planner ? 0 : runsFor(d.name).length;
+    cx.fillStyle = "rgba(20,22,28,0.72)"; const lw = cx.measureText(label + (n > 1 ? ` ×${n}` : "")).width + 8;
+    cx.fillRect(cxw * S - lw / 2, (d.dy * T + 16) * S + 2, lw, small + 4);
+    cx.fillStyle = STATE_COL[s] || "#ddd"; cx.fillText(label + (n > 1 ? ` ×${n}` : ""), cxw * S, (d.dy * T + 16) * S + 4);
+    cx.textAlign = "left";
+    const top = d.sy * T - 2 - (s === "waiting" ? Math.abs(Math.sin(now / 200)) * 3 : 0);
+    if (s === "waiting") bubble("!", cxw, top, STATE_COL.waiting);
+    else if (s === "working" && st.action) bubble(st.action.length > 24 ? st.action.slice(0, 23) + "…" : st.action, cxw, top, STATE_COL.working);
+    else if (s === "done") bubble("✓ done", cxw, top, STATE_COL.done);
+    else if (s === "partial") bubble("~ partial", cxw, top, STATE_COL.partial);
+    else if (s === "blocked") bubble("✗ blocked", cxw, top, STATE_COL.blocked);
+  }
+  // HUD: project, recording, roster status
+  const hs = Math.max(11, Math.round(S * 3.6)); cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top";
+  const title = `${state ? state.project : "…"} · office`;
+  cx.fillStyle = "rgba(20,22,28,0.8)"; cx.fillRect(8, 8, cx.measureText(title).width + 20, hs * 2.6);
+  cx.fillStyle = "#f4efe6"; cx.fillText(title, 18, 14);
+  cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`;
+  cx.fillStyle = offline ? STATE_COL.blocked : state && state.recording ? STATE_COL.done : STATE_COL.waiting;
+  cx.fillText(offline ? "● office server stopped" : state && state.recording ? "● live" : "● not recording: no .claude/office/", 18, 14 + hs * 1.2);
+  // alert banner when someone waits
+  const waiting = desks.filter(d => deskState(d).state === "waiting");
+  if (waiting.length) {
+    const who = waiting.map(d => d.planner ? "planner" : d.name).join(", ");
+    const msg = `! ${who} needs you`;
+    cx.font = `700 ${hs}px ${FONT}`; const w = cx.measureText(msg).width + 28;
+    cx.fillStyle = Math.floor(now / 500) % 2 ? "#f6ad55" : "#e0913a"; cx.fillRect(cv.width - w - 8, 8, w, hs * 1.9);
+    cx.fillStyle = "#22242c"; cx.fillText(msg, cv.width - w + 6, 8 + hs * 0.45);
+  }
+  // hint
+  if (!dialog) {
+    cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; const hint = "Arrows / WASD move · E or Space talk · Esc close";
+    const w = cx.measureText(hint).width + 16; cx.fillStyle = "rgba(20,22,28,0.7)"; cx.fillRect(cv.width / 2 - w / 2, cv.height - hs * 1.8 - 6, w, hs * 1.6);
+    cx.fillStyle = "#cfd3dc"; cx.fillText(hint, cv.width / 2 - w / 2 + 8, cv.height - hs * 1.8 - 6 + hs * 0.35);
+  }
+  if (dialog) drawDialog(now);
+}
+function drawDialog(now) {
+  const fs = Math.max(13, Math.round(S * 4.4)), lh = fs * 1.35, pad = fs * 0.9;
+  const lines = dialog.pages[dialog.page], h = pad * 2 + lh * 5, w = Math.min(cv.width - 24, fs * 32), x = (cv.width - w) / 2, y = cv.height - h - 12;
+  cx.fillStyle = "#fffdf6"; cx.strokeStyle = "#2a2d38"; cx.lineWidth = Math.max(3, S);
+  roundRect(x, y, w, h, fs * 0.5); cx.fill(); cx.stroke();
+  cx.strokeStyle = "#8aa0c8"; cx.lineWidth = Math.max(1, S * 0.5); roundRect(x + 6, y + 6, w - 12, h - 12, fs * 0.35); cx.stroke();
+  dialog.chars += 2;
+  let left = dialog.chars; cx.font = `600 ${fs}px ${FONT}`; cx.textBaseline = "top"; cx.fillStyle = "#22242c";
+  lines.slice(0, 5).forEach((ln, i) => {
+    if (left <= 0) return;
+    const part = ln.slice(0, left); left -= ln.length + 1;
+    cx.font = `${i === 0 ? 700 : 500} ${fs}px ${FONT}`; cx.fillText(part, x + pad, y + pad + i * lh);
+  });
+  const full = lines.join("\n").length;
+  if (dialog.chars >= full && Math.floor(now / 400) % 2) {
+    cx.fillStyle = "#2a2d38"; const tx = x + w - pad - fs * 0.6, ty = y + h - pad - fs * 0.5;
+    cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(tx + fs * 0.6, ty); cx.lineTo(tx + fs * 0.3, ty + fs * 0.45); cx.fill();
+  }
+  cx.font = `500 ${Math.round(fs * 0.7)}px ${FONT}`; cx.fillStyle = "#6b7080";
+  cx.fillText(`${dialog.page + 1}/${dialog.pages.length}`, x + w - pad - fs * 2.6, y + pad * 0.5);
+}
+
+// ---------- loop, resize, polling ----------
+function resize() {
+  S = Math.max(2, Math.floor(Math.min(innerWidth / (MW * T), innerHeight / (MH * T))));
+  cv.width = MW * T * S; cv.height = MH * T * S;
+  cv.style.marginTop = Math.max(0, (innerHeight - cv.height) / 2) + "px";
+}
+addEventListener("resize", resize);
+function frame(now) {
+  tick++;
+  updatePlayer(now);
+  drawWorld(now);
+  cx.imageSmoothingEnabled = false;
+  cx.drawImage(world, 0, 0, cv.width, cv.height);
+  drawOverlay(now);
+  requestAnimationFrame(frame);
+}
+async function poll() {
+  try {
+    const r = await fetch("/state", { cache: "no-store" });
+    state = await r.json(); offline = false;
+    const key = state.agents.map(a => a.name).join(",") + "|" + !!state.research;
+    if (key !== mapKey) { mapKey = key; buildMap(); if (solid(player.x, player.y)) { player.x = 14; player.y = 13; player.px = 14 * T; player.py = 13 * T; } }
+    document.title = `${state.project} · solo-team office`;
+  } catch (e) { offline = true; }
+}
+resize(); buildMap(); poll(); setInterval(poll, POLL_MS); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

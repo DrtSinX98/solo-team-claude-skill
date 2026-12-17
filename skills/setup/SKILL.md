@@ -56,6 +56,7 @@ For an **existing project**, list the files you will create and the diffs you wi
 | `.claude/agents/ui-reviewer.md` | `agents/ui-reviewer.md` | the project has a UI |
 | `.claude/agents/researcher.md`, `report-writer.md` | `agents/researcher.md`, `agents/report-writer.md` | research or both |
 | `.claude/settings.json` | `settings.json` | always (if the file exists, merge the two `env` keys into it as a proposed diff) |
+| `.claude/office/` (empty folder) and a `.claude/office/` line in `.gitignore` | — | always: opts the project into the office's activity recording (`/solo-team:office`) |
 | `.githooks/pre-commit` | `pre-commit` | the user wants it (default yes when secrets are involved) |
 
 If the project keeps docs elsewhere (an existing `docs/` layout, a sub-package with its own docs), use that location and change every path in `CLAUDE.md` and the agent files to match.
@@ -93,4 +94,5 @@ Keep it short:
 1. **Files written**, and diffs proposed and still waiting for a yes.
 2. **Open items**: every `TBD (owner)` with its file and section.
 3. **One-time steps** for the user: the `git config core.hooksPath` line; installing ponytail if it isn't (`/plugin marketplace add DietrichGebert/ponytail`, then `/plugin install ponytail@ponytail`); installing a UI skill if the `ui-reviewer` needs one.
-4. **Kickoff prompt**: fill `templates/kickoff.md` and give it in a code block, ready to paste as the first message of the next session.
+4. **Watching the agents**: `/solo-team:office` opens the live office in the browser.
+5. **Kickoff prompt**: fill `templates/kickoff.md` and give it in a code block, ready to paste as the first message of the next session.
