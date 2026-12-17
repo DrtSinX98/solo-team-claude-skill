@@ -7,15 +7,20 @@
 <style>
   html, body { margin: 0; height: 100%; background: #1b1d24; overflow: hidden; }
   canvas { display: block; margin: 0 auto; image-rendering: pixelated; }
+  #say { position: fixed; display: none; box-sizing: border-box; border: 3px solid #2a2d38; border-radius: 8px;
+         background: #fffdf6; color: #22242c; padding: 8px 12px; outline: none; }
+  #say:focus { box-shadow: 0 0 0 3px #8aa0c8; }
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk"></canvas>
+<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk, T to send a message"></canvas>
+<input id="say" maxlength="1000" autocomplete="off" aria-label="Message to the agent: Enter sends, Esc cancels">
 <script>
 "use strict";
 // ---------- constants ----------
 const T = 16, MW = 22, MH = 15;                 // tile size and map size in tiles
 const POLL_MS = 1000, STEP_MS = 140;
+const TOKEN = "__OFFICE_TOKEN__";        // filled in by the server; guards /say and /decide
 const FONT = '"SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 const STATE_COL = { working: "#4fd1c5", waiting: "#f6ad55", done: "#68d391", partial: "#f6e05e", blocked: "#fc8181", idle: "#b4b9c6" };
 const SHIRTS = ["#5b7cfa", "#e5734f", "#3fae7a", "#b066d6", "#d8a23a", "#3aa6c9", "#d6587e", "#7d8b99", "#6aa84f", "#c7743a", "#4d6bd1", "#a3537a"];
@@ -32,7 +37,9 @@ let state = null, offline = false, mapKey = "";
 let map = [], desks = [], boards = [];
 const player = { x: 14, y: 13, px: 14 * T, py: 13 * T, dir: "up", moving: false, t0: 0, fx: 14, fy: 13, step: 0 };
 const keys = new Set();
-let dialog = null;             // { pages: [[lines]], page, chars }
+let dialog = null;             // { pages: [[lines]], page, chars, choices: [{label, act}], sel, mode }
+const sayBox = document.getElementById("say");
+let sayTarget = null;          // { to, label } while typing a message
 let tick = 0;
 
 // ---------- small helpers ----------
@@ -168,13 +175,17 @@ function deskState(d) {
 const DIRS = { ArrowUp: "up", w: "up", W: "up", ArrowDown: "down", s: "down", S: "down", ArrowLeft: "left", a: "left", A: "left", ArrowRight: "right", d: "right", D: "right" };
 addEventListener("keydown", e => {
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
+  if (document.activeElement === sayBox) return;
   if (dialog) {
     if (e.key === "Escape") dialog = null;
+    else if (dialog.mode === "choose" && (e.key === "ArrowUp" || e.key === "w" || e.key === "W")) dialog.sel = (dialog.sel + dialog.choices.length - 1) % dialog.choices.length;
+    else if (dialog.mode === "choose" && (e.key === "ArrowDown" || e.key === "s" || e.key === "S")) dialog.sel = (dialog.sel + 1) % dialog.choices.length;
     else if (e.key === "e" || e.key === "E" || e.key === " " || e.key === "Enter") advanceDialog();
     return;
   }
   if (DIRS[e.key]) keys.add(DIRS[e.key]);
   if (e.key === "e" || e.key === "E" || e.key === " " || e.key === "Enter") interact();
+  if (e.key === "t" || e.key === "T") { e.preventDefault(); quickTalk(); }
 });
 addEventListener("keyup", e => { if (DIRS[e.key]) keys.delete(DIRS[e.key]); });
 addEventListener("blur", () => keys.clear());
@@ -199,19 +210,118 @@ function updatePlayer(now) {
 }
 
 // ---------- dialogue ----------
-function openDialog(pages) { dialog = { pages: pages.filter(p => p.length), page: 0, chars: 0 }; }
+function openDialog(pages, choices) {
+  dialog = { pages: pages.filter(p => p.length), page: 0, chars: 0, choices: choices || null, sel: 0, mode: "read" };
+  if (!dialog.pages.length) dialog.pages = [[""]];
+}
 function advanceDialog() {
+  if (dialog.mode === "choose") { const c = dialog.choices[dialog.sel]; dialog = null; c.act(); return; }
   const full = dialog.pages[dialog.page].join("\n").length;
   if (dialog.chars < full) { dialog.chars = full; return; }
-  dialog.page++; dialog.chars = 0;
-  if (dialog.page >= dialog.pages.length) dialog = null;
+  if (dialog.page + 1 < dialog.pages.length) { dialog.page++; dialog.chars = 0; return; }
+  if (dialog.choices && dialog.choices.length) { dialog.mode = "choose"; dialog.sel = 0; return; }
+  dialog = null;
+}
+function say(lines) { openDialog([lines]); }
+function ask(question, choices) { openDialog([question], choices); dialog.chars = 1e9; dialog.mode = "choose"; }
+
+// ---------- talking back: messages, stop, approvals, assignments ----------
+async function post(path, body) {
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Office-Token": TOKEN }, body: JSON.stringify(body) });
+    return r.ok ? { ok: true } : { ok: false, code: r.status };
+  } catch (e) { return { ok: false, code: 0 }; }
+}
+function failText(res) {
+  return { 403: "The office refused it (token check). Reload the page.", 409: "This project isn't recording (no .claude/office/).", 410: "Too late: that request was already answered in the terminal." }[res.code] || "Couldn't reach the office server.";
+}
+function startTalk(to, label) {
+  sayTarget = { to, label };
+  openDialog([[`To ${label}:`, "Type below. Enter sends, Esc cancels.", "", "It arrives at the agent's next step."]]);
+  dialog.chars = 1e9;
+  placeSayBox(); sayBox.value = ""; sayBox.style.display = "block"; sayBox.focus();
+}
+function placeSayBox() {
+  const fs = Math.max(13, Math.round(S * 4.4)), w = Math.min(cv.width - 24, fs * 32), r = cv.getBoundingClientRect();
+  sayBox.style.left = (r.left + (cv.width - w) / 2 + fs) + "px"; sayBox.style.width = (w - fs * 2) + "px";
+  sayBox.style.top = (r.top + cv.height - fs * 3.6) + "px"; sayBox.style.font = `600 ${fs}px ${FONT}`;
+}
+sayBox.addEventListener("keydown", async e => {
+  e.stopPropagation();
+  if (e.key === "Escape") { sayBox.style.display = "none"; sayBox.blur(); sayTarget = null; dialog = null; return; }
+  if (e.key !== "Enter") return;
+  const text = sayBox.value.trim(), t = sayTarget;
+  sayBox.style.display = "none"; sayBox.blur(); sayTarget = null;
+  if (!text || !t) { dialog = null; return; }
+  const res = await post("/say", { to: t.to, kind: "say", text, label: t.label });
+  say(res.ok ? ["Sent.", `${t.label} gets it at its next step.`, "You'll see ✓ delivered at the top."] : [failText(res)]);
+});
+async function decide(rid, behavior, label) {
+  const res = await post("/decide", { rid, behavior });
+  say(res.ok ? [behavior === "allow" ? `Allowed. ${label} carries on.` : `Denied. ${label} is told you said no.`] : [failText(res)]);
+}
+function confirmStop(to, label) {
+  ask([`Send ${label} home?`, "It stops at its next step and reports back", "as blocked."], [
+    { label: "Yes, send it home", act: async () => { const res = await post("/say", { to, kind: "stop", text: "", label }); say(res.ok ? [`${label} will stop at its next step.`] : [failText(res)]); } },
+    { label: "No", act: () => {} }]);
+}
+function choicesFor(d) {
+  if (!state) return null;
+  const close = { label: "Close", act: () => {} };
+  if (d.planner) {
+    const p = state.planner, c = [];
+    if (p.rid) c.push({ label: "Allow", act: () => decide(p.rid, "allow", "The planner") }, { label: "Deny", act: () => decide(p.rid, "deny", "The planner") });
+    c.push({ label: "Talk to the planner", act: () => startTalk("planner", "planner") }, close);
+    return c;
+  }
+  const rs = runsFor(d.name).filter(r => !r.end).sort((a, b) => (b.last || 0) - (a.last || 0));
+  if (!rs.length) return null;
+  const c = [], many = rs.length > 1;
+  for (const r of rs.filter(x => x.rid)) {
+    const who = many ? `${d.name} (${short(r.task)})` : d.name;
+    c.push({ label: many ? `Allow: ${short(r.task)}` : "Allow", act: () => decide(r.rid, "allow", who) },
+           { label: many ? `Deny: ${short(r.task)}` : "Deny", act: () => decide(r.rid, "deny", who) });
+  }
+  for (const r of rs) {
+    const who = many ? `${d.name} (${short(r.task)})` : d.name;
+    c.push({ label: many ? `Talk: ${short(r.task)}` : `Talk to ${d.name}`, act: () => startTalk(r.id, who) });
+  }
+  for (const r of rs) {
+    const who = many ? `${d.name} (${short(r.task)})` : d.name;
+    c.push({ label: many ? `Send home: ${short(r.task)}` : "Send home", act: () => confirmStop(r.id, who) });
+  }
+  c.push(close);
+  return c;
+}
+function short(t) { t = t || "no task"; return t.length > 22 ? t.slice(0, 21) + "…" : t; }
+function facingDesk() {
+  const [dx, dy] = DV[player.dir], tx = player.x + dx, ty = player.y + dy;
+  return desks.find(d => (d.dx === tx && d.dy === ty) || (d.sx === tx && d.sy === ty));
+}
+function quickTalk() {
+  const d = facingDesk();
+  if (!d) return;
+  if (d.planner) return startTalk("planner", "planner");
+  const rs = runsFor(d.name).filter(x => !x.end);
+  if (rs.length > 1) { ask([`${rs.length} ${d.name}s are working. Which one?`], [...rs.map(r => ({ label: short(r.task), act: () => startTalk(r.id, `${d.name} (${short(r.task)})`) })), { label: "Never mind", act: () => {} }]); return; }
+  if (rs.length) startTalk(rs[0].id, d.name); else say([`${d.name} isn't working right now.`, "Ask the planner to start one: talk to it,", "or assign a ticket at the board."]);
+}
+function assignChoices() {
+  const t = (state && state.tickets) || {}, items = [...(t.Now || []), ...(t.Next || [])].slice(0, 6);
+  if (!items.length) return say(["No tickets to assign."]);
+  ask(["Which ticket should the planner start?"], [
+    ...items.map(i => ({ label: i.slice(0, W - 4), act: async () => {
+      const res = await post("/say", { to: "planner", kind: "say", label: "planner", text: `Please start ticket ${i}: plan it, brief the right agent, and report back.` });
+      say(res.ok ? ["Assigned. The planner gets it at its next step,", "or with your next prompt if it's idle."] : [failText(res)]);
+    } })), { label: "Never mind", act: () => {} }]);
 }
 function interact() {
   const [dx, dy] = DV[player.dir], tx = player.x + dx, ty = player.y + dy;
   const d = desks.find(d => (d.dx === tx && d.dy === ty) || (d.sx === tx && d.sy === ty));
-  if (d) return openDialog(agentPages(d));
+  if (d) return openDialog(agentPages(d), choicesFor(d));
   const t = map[ty] && map[ty][tx];
-  if (t === "B" || (ty === 1 && boards.some(b => tx >= b.x && tx < b.x + b.w && b.kind === "tickets"))) return openDialog(ticketPages());
+  if (t === "B" || (ty === 1 && boards.some(b => tx >= b.x && tx < b.x + b.w && b.kind === "tickets")))
+    return openDialog(ticketPages(), state && state.tickets ? [{ label: "Assign a ticket to the planner", act: assignChoices }, { label: "Close", act: () => {} }] : null);
   if (t === "R") return openDialog(researchPages());
   if (t === "Q") return openDialog([["The water cooler hums.", "Nobody here has time for small talk."]]);
   if (t === "P") return openDialog([["A very patient plant."]]);
@@ -366,15 +476,28 @@ function drawOverlay(now) {
   // alert banner when someone waits
   const waiting = desks.filter(d => deskState(d).state === "waiting");
   if (waiting.length) {
+    const asking = waiting.filter(d => deskState(d).rid);
     const who = waiting.map(d => d.planner ? "planner" : d.name).join(", ");
-    const msg = `! ${who} needs you`;
+    const msg = asking.length ? `! ${asking.map(d => d.planner ? "planner" : d.name).join(", ")} asks permission: walk over to answer` : `! ${who} needs you`;
     cx.font = `700 ${hs}px ${FONT}`; const w = cx.measureText(msg).width + 28;
     cx.fillStyle = Math.floor(now / 500) % 2 ? "#f6ad55" : "#e0913a"; cx.fillRect(cv.width - w - 8, 8, w, hs * 1.9);
     cx.fillStyle = "#22242c"; cx.fillText(msg, cv.width - w + 6, 8 + hs * 0.45);
   }
+  // delivery notices for messages sent in the last 30 seconds
+  if (state && state.messages) {
+    const recent = state.messages.filter(m => state.now - m.ts < 30).slice(0, 3);
+    cx.font = `600 ${Math.round(hs * 0.85)}px ${FONT}`;
+    recent.forEach((m, i) => {
+      const what = m.kind === "stop" ? "send home" : "message";
+      const txt = `✉ ${what} to ${m.label || m.to}: ${m.status === "delivered" ? "delivered ✓" : "waiting for its next step"}`;
+      const w = cx.measureText(txt).width + 20, yy = 8 + hs * 2.9 + i * hs * 1.6;
+      cx.fillStyle = "rgba(20,22,28,0.82)"; cx.fillRect(8, yy, w, hs * 1.4);
+      cx.fillStyle = m.status === "delivered" ? STATE_COL.done : "#cfd3dc"; cx.fillText(txt, 18, yy + hs * 0.25);
+    });
+  }
   // hint
   if (!dialog) {
-    cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; const hint = "Arrows / WASD move · E or Space talk · Esc close";
+    cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; const hint = "Arrows / WASD move · E talk · T message · Esc close";
     const w = cx.measureText(hint).width + 16; cx.fillStyle = "rgba(20,22,28,0.7)"; cx.fillRect(cv.width / 2 - w / 2, cv.height - hs * 1.8 - 6, w, hs * 1.6);
     cx.fillStyle = "#cfd3dc"; cx.fillText(hint, cv.width / 2 - w / 2 + 8, cv.height - hs * 1.8 - 6 + hs * 0.35);
   }
@@ -393,8 +516,18 @@ function drawDialog(now) {
     const part = ln.slice(0, left); left -= ln.length + 1;
     cx.font = `${i === 0 ? 700 : 500} ${fs}px ${FONT}`; cx.fillText(part, x + pad, y + pad + i * lh);
   });
+  if (dialog.mode === "choose") {      // the choice list, at the right of the box
+    const cw = Math.max(...dialog.choices.map(c => cx.measureText(c.label).width)) + fs * 3, chh = lh * dialog.choices.length + pad;
+    const bx0 = x + w - cw, by0 = y - chh - 6;
+    cx.fillStyle = "#fffdf6"; cx.strokeStyle = "#2a2d38"; cx.lineWidth = Math.max(3, S); roundRect(bx0, by0, cw, chh, fs * 0.4); cx.fill(); cx.stroke();
+    dialog.choices.forEach((c, i) => {
+      cx.font = `${i === dialog.sel ? 700 : 500} ${fs}px ${FONT}`; cx.fillStyle = "#22242c";
+      if (i === dialog.sel) cx.fillText("▶", bx0 + fs * 0.5, by0 + pad / 2 + i * lh);
+      cx.fillText(c.label, bx0 + fs * 1.7, by0 + pad / 2 + i * lh);
+    });
+  }
   const full = lines.join("\n").length;
-  if (dialog.chars >= full && Math.floor(now / 400) % 2) {
+  if (dialog.mode !== "choose" && dialog.chars >= full && Math.floor(now / 400) % 2) {
     cx.fillStyle = "#2a2d38"; const tx = x + w - pad - fs * 0.6, ty = y + h - pad - fs * 0.5;
     cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(tx + fs * 0.6, ty); cx.lineTo(tx + fs * 0.3, ty + fs * 0.45); cx.fill();
   }
@@ -408,7 +541,7 @@ function resize() {
   cv.width = MW * T * S; cv.height = MH * T * S;
   cv.style.marginTop = Math.max(0, (innerHeight - cv.height) / 2) + "px";
 }
-addEventListener("resize", resize);
+addEventListener("resize", () => { resize(); if (sayBox.style.display === "block") placeSayBox(); });
 function frame(now) {
   tick++;
   updatePlayer(now);

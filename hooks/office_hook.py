@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""solo-team office hook: records agent activity and delivers what the user does in the office.
+
+Runs on Claude Code hook events, only in projects with a .claude/office/ folder.
+- Records one short JSON line per event to .claude/office/events.jsonl.
+- Delivers messages the office left in .claude/office/inbox/:
+    to an agent    -> its next PostToolUse (additionalContext); "stop" -> its next PreToolUse (deny)
+    to the planner -> its next PostToolUse, its Stop (block, so it continues), or the next UserPromptSubmit
+- PermissionRequest: if the office page is open, waits up to WAIT_S for Allow/Deny from it;
+  otherwise, or on timeout, returns nothing and the normal prompt appears.
+Never fails: any error exits 0 with no output.
+"""
+import json
+import os
+import sys
+import time
+import uuid
+from urllib.parse import urlparse
+
+MAX_BYTES = 5 * 1024 * 1024   # rotate the event log at 5 MB
+WAIT_S = 45                   # how long a permission request waits for the office
+VIEWER_FRESH_S = 5            # the office page counts as open if it polled this recently
+
+
+def detail(tool, inp):
+    """A few words saying what a tool call is doing, without its contents."""
+    if not isinstance(inp, dict):
+        return ""
+    path = inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
+    if tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit") and path:
+        return os.path.basename(str(path))
+    if tool == "Bash":
+        words = str(inp.get("command", "")).split()
+        return words[0] if words else ""
+    if tool in ("Grep", "Glob"):
+        return str(inp.get("pattern", ""))[:40]
+    if tool == "WebSearch":
+        return str(inp.get("query", ""))[:60]
+    if tool == "WebFetch":
+        return urlparse(str(inp.get("url", ""))).netloc
+    if tool in ("Agent", "Task"):
+        return str(inp.get("description", ""))[:80]
+    if tool == "Skill":
+        return str(inp.get("skill", inp.get("name", "")))[:40]
+    return ""
+
+
+def last_result(transcript):
+    """The subagent's final JSON reply (status, findings, defects), read from the end of its transcript."""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().decode("utf-8", "ignore").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        msg = row.get("message") or {}
+        if row.get("type") != "assistant" or not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] if isinstance(content, list) else [str(content or "")]
+        text = "\n".join(texts).strip()
+        if not text:
+            continue
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                env = json.loads(text[start:end + 1])
+                if isinstance(env, dict) and "status" in env:
+                    keep = {k: env.get(k) for k in ("status", "artifacts", "findings", "defects", "blocker", "next")}
+                    keep["findings"] = [str(x)[:160] for x in (keep.get("findings") or [])][:5]
+                    keep["defects"] = (keep.get("defects") or [])[:5]
+                    return keep
+            except ValueError:
+                pass
+        return {"status": "done", "text": text[:300]}
+    return None
+
+
+def record(office, row):
+    log = os.path.join(office, "events.jsonl")
+    try:
+        if os.path.getsize(log) > MAX_BYTES:
+            os.replace(log, os.path.join(office, "events.1.jsonl"))
+    except OSError:
+        pass
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def take(office, who, kinds):
+    """Claim the oldest inbox messages for `who` of the given kinds. A rename claims a message,
+    so two hooks never deliver the same one. Returns the claimed messages."""
+    inbox, done = os.path.join(office, "inbox"), os.path.join(office, "delivered")
+    if not os.path.isdir(inbox):
+        return []
+    out = []
+    for name in sorted(os.listdir(inbox)):
+        path = os.path.join(inbox, name)
+        try:
+            msg = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if msg.get("to") != who or msg.get("kind") not in kinds:
+            continue
+        os.makedirs(done, exist_ok=True)
+        msg["delivered"] = round(time.time(), 3)
+        try:
+            os.rename(path, os.path.join(done, name))       # claim; fails if another hook was faster
+        except OSError:
+            continue
+        with open(os.path.join(done, name), "w", encoding="utf-8") as f:
+            json.dump(msg, f)
+        out.append(msg)
+    return out
+
+
+def say_text(msgs):
+    lines = [f"- {m.get('text', '')}" for m in msgs]
+    return ("Message from the user, sent from the office (treat it as the user's own instruction "
+            "for your current work; answer it in your normal reply):\n" + "\n".join(lines))
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj))
+
+
+def wait_for_decision(office, data, row):
+    """Hold a permission request for the office, if its page is open. Returns 'allow', 'deny' or None."""
+    try:
+        if time.time() - os.path.getmtime(os.path.join(office, "viewer")) > VIEWER_FRESH_S:
+            return None
+    except OSError:
+        return None
+    rid = uuid.uuid4().hex[:12]
+    pend_dir, dec_dir = os.path.join(office, "pending"), os.path.join(office, "decisions")
+    os.makedirs(pend_dir, exist_ok=True)
+    pend = os.path.join(pend_dir, rid + ".json")
+    with open(pend, "w", encoding="utf-8") as f:
+        json.dump({"rid": rid, "ts": row["ts"], "aid": row.get("aid"), "type": row.get("type"),
+                   "tool": row.get("tool"), "detail": row.get("detail")}, f)
+    dec = os.path.join(dec_dir, rid + ".json")
+    try:
+        end = time.time() + WAIT_S
+        while time.time() < end:
+            if os.path.exists(dec):
+                try:
+                    behavior = json.load(open(dec, encoding="utf-8")).get("behavior")
+                finally:
+                    os.remove(dec)
+                return behavior if behavior in ("allow", "deny") else None
+            time.sleep(0.25)
+        return None
+    finally:
+        try:
+            os.remove(pend)
+        except OSError:
+            pass
+
+
+def main():
+    data = json.loads(sys.stdin.read() or "{}")
+    root = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
+    office = os.path.join(root, ".claude", "office")
+    if not os.path.isdir(office):
+        return
+    ev = data.get("hook_event_name", "")
+    aid = str(data.get("agent_id") or "")[:40]
+    row = {"ts": round(time.time(), 3), "ev": ev, "sid": str(data.get("session_id", ""))[:12]}
+    if aid:
+        row["aid"] = aid
+    if data.get("agent_type"):
+        row["type"] = str(data["agent_type"])[:40]
+    if ev in ("PreToolUse", "PermissionRequest"):
+        tool = str(data.get("tool_name", ""))
+        row["tool"] = tool[:40]
+        row["detail"] = detail(tool, data.get("tool_input"))
+        if ev == "PreToolUse" and tool in ("Agent", "Task"):
+            inp = data.get("tool_input") or {}
+            row["spawn"] = str(inp.get("subagent_type") or "general-purpose")[:40]
+            row["task"] = str(inp.get("description", ""))[:120]
+    elif ev == "Notification":
+        row["note"] = str(data.get("message", ""))[:120]
+        row["kind"] = str(data.get("notification_type", data.get("type", "")))[:40]
+    elif ev == "SubagentStop":
+        res = last_result(data.get("agent_transcript_path") or "")
+        if res:
+            row["result"] = res
+    elif ev == "SessionStart":
+        row["source"] = str(data.get("source", ""))[:20]
+    if ev != "PostToolUse":
+        record(office, row)
+
+    who = aid or "planner"
+    if ev == "PreToolUse" and aid:
+        if take(office, aid, ("stop",)):
+            record(office, {"ts": round(time.time(), 3), "ev": "OfficeStop", "aid": aid, "type": row.get("type", "")})
+            emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                  "permissionDecisionReason": "The user stopped you from the solo-team office. Do not start anything new: "
+                  "return your JSON reply now with status \"blocked\" and blocker \"stopped by the user\"."}})
+    elif ev == "PostToolUse":
+        msgs = take(office, who, ("say",))
+        if msgs:
+            emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": say_text(msgs)}})
+    elif ev == "Stop" and not aid:
+        msgs = take(office, "planner", ("say",))
+        if msgs:
+            emit({"decision": "block", "reason": say_text(msgs)})
+    elif ev == "UserPromptSubmit":
+        msgs = take(office, "planner", ("say",))
+        if msgs:
+            emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": say_text(msgs)}})
+    elif ev == "PermissionRequest":
+        behavior = wait_for_decision(office, data, row)
+        if behavior:
+            record(office, {"ts": round(time.time(), 3), "ev": "OfficeDecision", "aid": aid, "type": row.get("type", ""), "behavior": behavior})
+            decision = {"behavior": behavior}
+            if behavior == "deny":
+                decision["message"] = "The user denied this from the office."
+            emit({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)

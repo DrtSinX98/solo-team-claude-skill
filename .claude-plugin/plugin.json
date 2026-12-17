@@ -1,6 +1,6 @@
 {
   "name": "solo-team",
-  "version": "0.4.0",
-  "description": "Set up any research or engineering project for agent work (CLAUDE.md, PRD, TAD, SECURITY, TICKETS, optional FRONTEND_SPECS, a subagent roster) run sessions as a planner with cheaper subagents, advise on research with options, sourced evidence and bias checks, and watch the agents in a live pixel-art office.",
+  "version": "0.5.0",
+  "description": "Set up any research or engineering project for agent work (CLAUDE.md, PRD, TAD, SECURITY, TICKETS, optional FRONTEND_SPECS, a subagent roster) run sessions as a planner with cheaper subagents, advise on research with options, sourced evidence and bias checks, and watch and talk to the agents in a live pixel-art office.",
   "keywords": ["agents", "orchestration", "subagents", "project-setup", "claude-md", "prd", "tickets"]
 }
