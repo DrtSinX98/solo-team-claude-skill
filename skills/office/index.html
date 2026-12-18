@@ -37,6 +37,8 @@ const bg = document.createElement("canvas"), bx = bg.getContext("2d"), bx_ = bx;
 let S = 3;                     // screen pixels per world pixel
 let MW = MAIN_W + LOUNGE_MIN + 1;    // building width in tiles (grows with the offices)
 let state = null, offline = false, mapKey = "";
+let cur = new URLSearchParams(location.search).get("p") || "";   // the project whose office you're in
+let campus = [], bldgs = [], transit = false;   // the projects on the map, and their buildings outside
 let map = [], rooms = [], desks = [], spots = [];
 const slots = {};              // session id -> [run id or null] x SLOTS: which junior sits at which desk
 const player = { x: LX + 13, y: LB - 2, px: (LX + 13) * T, py: (LB - 2) * T, dir: "up", moving: false, t0: 0, fx: LX + 13, fy: LB - 2, step: 0 };
@@ -346,47 +348,81 @@ function updatePlayer(now) {
     if (k >= 1) player.moving = false;
     return;
   }
-  if (dialog) return;
+  if (dialog || transit) return;
   const want = ["up", "down", "left", "right"].find(d => keys.has(d));
   if (!want) return;
   player.dir = want;
   const [dx, dy] = DV[want], nx = player.x + dx, ny = player.y + dy;
   if (solid(nx, ny)) return;
-  if (map[ny] && map[ny][nx] === "D") return scene === "in" ? goOutside() : goInside();   // through the main door
+  if (map[ny] && map[ny][nx] === "D") {   // through a main door
+    transit = true;
+    return (scene === "in" ? goOutside() : goInside(nx, ny)).finally(() => { transit = false; });
+  }
   player.fx = player.x; player.fy = player.y; player.x = nx; player.y = ny;
   player.moving = true; player.t0 = now; player.step++;
 }
 // ---------- outside: a separate scene, as in the old games; the building seen from the street ----------
-let scene = "in", outKey = "", outDoor = [0, 0];
-const OUT_W = 34, BLD_W = 16;
-function buildOutside() {
-  const floors = clamp(Math.round(BY / (RH - 1)) + 1, 1, 5), bx0 = (OUT_W - BLD_W) / 2, by0 = 4, roof = 3;
-  const doorY = by0 + roof + floors * 2 - 1, doorX = bx0 + BLD_W / 2;
-  MW = OUT_W; MH = doorY + 8; outDoor = [doorX, doorY];
+let scene = "in", outKey = "";
+const BLD_W = 16, GAP = 6, OUT_COLS = 3, ROOF = 3;   // outside: building width, the grass between, buildings per row
+function floorsFor(n) {           // a floor for the main office and lounge, one per row of offices above (as inside)
+  const cols = n <= 8 ? Math.max(1, Math.ceil(n / 2)) : MAX_COLS;
+  return clamp((n ? Math.ceil(n / cols) : 0) + 1, 1, 5);
+}
+const campusKey = () => campus.map(o => `${o.id}:${o.sessions}:${o.rooms}`).join(",");
+function buildOutside() {         // a small town: a building per project on the map, roads between their doors
+  const cols = clamp(campus.length, 1, OUT_COLS), rowsN = Math.max(1, Math.ceil(campus.length / OUT_COLS));
+  const span = cols * BLD_W + (cols - 1) * GAP;
+  MW = Math.max(34, span + 10);
+  const ox = Math.floor((MW - span) / 2), roadX = ox - 2;
+  bldgs = []; let top = 4, doorY = 0;
+  for (let r = 0; r < rowsN; r++) {
+    const row = campus.slice(r * OUT_COLS, (r + 1) * OUT_COLS), maxF = Math.max(...row.map(o => floorsFor(o.rooms)));
+    doorY = top + ROOF + maxF * 2 - 1;
+    row.forEach((o, i) => {
+      const floors = floorsFor(o.rooms), x0 = ox + i * (BLD_W + GAP);
+      bldgs.push({ ...o, x0, y0: doorY - ROOF - floors * 2 + 1, floors, doorX: x0 + BLD_W / 2, doorY, roadY: doorY + 3 });
+    });
+    top = doorY + 7;
+  }
+  if (!campus.length) doorY = 10;
+  MH = doorY + 8;
+  const roads = [...new Set(bldgs.map(b => b.roadY))], lastRoad = Math.max(...roads, 0), firstRoad = Math.min(...roads, MH);
   map = Array.from({ length: MH }, (_, y) => Array.from({ length: MW }, (_, x) => {
     if (y < 2 || y >= MH - 2 || x < 2 || x >= MW - 2) return "E";                       // a ring of trees
-    if (x >= bx0 && x < bx0 + BLD_W && y >= by0 && y <= doorY) return "H";             // the building
-    if (x === doorX && y > doorY && y < MH - 2) return "A";                            // the path from the door
-    const h = hash(x + ":" + y), clear = (Math.abs(x - doorX) < 4 && y > doorY && y < doorY + 4) || y === by0 - 1;
-    if (!clear && h % 23 === 0 && (x < bx0 - 1 || x > bx0 + BLD_W)) return "E";        // a few trees in the open
-    if (!clear && h % 7 === 0 && (x < bx0 - 1 || x > bx0 + BLD_W || y > doorY + 1)) return "f";   // flowers
+    const b = bldgs.find(b => x >= b.x0 && x < b.x0 + BLD_W && y >= b.y0 && y <= b.doorY);
+    if (b) return "H";                                                                  // a building
+    const rowEnd = Math.max(...bldgs.filter(b => b.roadY === y).map(b => b.doorX), -1);
+    if (roads.includes(y) && x >= roadX && x <= rowEnd) return "A";                     // a road along each row of doors
+    if (x === roadX && y >= firstRoad && y <= lastRoad) return "A";                     // and one joining the rows
+    if (bldgs.some(b => x === b.doorX && y > b.doorY && y < b.roadY)) return "A";       // a path from each door
+    const h = hash(x + ":" + y);
+    const near = bldgs.some(b => x >= b.x0 - 1 && x <= b.x0 + BLD_W && y >= b.y0 - 2 && y <= b.roadY);
+    const clear = bldgs.some(b => Math.abs(x - b.doorX) < 4 && y > b.doorY && y <= b.roadY + 1) || roads.includes(y) || x === roadX;
+    if (!clear && !near && h % 23 === 0) return "E";                                    // a few trees in the open
+    if (!clear && h % 7 === 0 && !bldgs.some(b => x >= b.x0 - 1 && x <= b.x0 + BLD_W && y >= b.y0 - 2 && y <= b.doorY + 1)) return "f";   // flowers
     return "G";
   }));
-  map[doorY][doorX] = "D"; map[doorY + 2][doorX + 3] = "N";                             // the door and a sign
+  for (const b of bldgs) { map[b.doorY][b.doorX] = "D"; map[b.doorY + 2][b.doorX + 3] = "N"; }   // its door and its sign
+  if (!campus.length) map[doorY][Math.floor(MW / 2)] = "N";
   desks = []; spots = [];
   bg.width = world.width = MW * T; bg.height = world.height = MH * T;
   const g = bx_;
   g.fillStyle = "#1b1d24"; g.fillRect(0, 0, bg.width, bg.height);
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) drawGround(g, map[y][x], x, y);
-  drawBuilding(g, bx0, by0, roof, floors, doorX, doorY);
+  for (const b of bldgs) drawBuilding(g, b);
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if (map[y][x] === "E") drawTree(g, x * T, y * T);
-  outKey = (state ? state.sessions.length : 0) + ":" + floors;
+  outKey = campusKey();
 }
+const bldgAt = (x, y) => bldgs.find(b => x >= b.x0 && x < b.x0 + BLD_W && y >= b.y0 && y <= b.doorY || x === b.doorX + 3 && y === b.doorY + 2 || x === b.doorX && y === b.doorY);
 function drawGround(g, t, x, y) {
   const X = x * T, Y = y * T, h = hash(x + "," + y);
   g.fillStyle = (x + y) % 2 ? "#6fae4f" : "#69a84a"; g.fillRect(X, Y, T, T);
   if (h % 4 === 0) { g.fillStyle = "#4f8f3a"; g.fillRect(X + (h % 11), Y + (h % 7) + 4, 1, 3); g.fillRect(X + (h % 11) + 2, Y + (h % 7) + 3, 1, 4); }
-  if (t === "A") { g.fillStyle = "#d8c38f"; g.fillRect(X + 2, Y, T - 4, T); g.fillStyle = "#c9b27c"; g.fillRect(X + 4, Y + (h % 10), 2, 2); }
+  if (t === "A") {                                                                     // a path, joined to its neighbours
+    const a = (dx, dy) => map[y + dy] && map[y + dy][x + dx] === "A" || map[y + dy] && map[y + dy][x + dx] === "D";
+    const l = a(-1, 0) ? 0 : 2, r = a(1, 0) ? 0 : 2, u = a(0, -1) ? 0 : 2, d = a(0, 1) ? 0 : 2;
+    g.fillStyle = "#d8c38f"; g.fillRect(X + l, Y + u, T - l - r, T - u - d); g.fillStyle = "#c9b27c"; g.fillRect(X + 4 + (h % 7), Y + 3 + (h % 9), 2, 2);
+  }
   if (t === "f") for (let i = 0; i < 3; i++) {                                         // a small patch of flowers
     const fx = X + 2 + ((h >> (i * 3)) % 10), fy = Y + 3 + ((h >> (i * 4)) % 9);
     g.fillStyle = "#3f8f4f"; g.fillRect(fx + 1, fy + 2, 1, 3);
@@ -403,8 +439,9 @@ function drawTree(g, X, Y) {
   g.fillStyle = "#2f6f3a"; g.fillRect(X + 1, Y - 6, 14, 12); g.fillRect(X + 3, Y - 9, 10, 17);
   g.fillStyle = "#3f8f4f"; g.fillRect(X + 3, Y - 7, 9, 8); g.fillStyle = "#5fb36a"; g.fillRect(X + 5, Y - 6, 4, 3);
 }
-function drawBuilding(g, bx0, by0, roof, floors, doorX, doorY) {   // an office block: slate roof, cream walls, a window per office
-  const X = bx0 * T, Y = by0 * T, Wd = BLD_W * T, wallY = Y + roof * T, wallH = (doorY + 1) * T - wallY;
+function drawBuilding(g, b) {   // an office block: slate roof, cream walls, a lit window per session at work
+  const { floors, doorX, doorY } = b, roof = ROOF;
+  const X = b.x0 * T, Y = b.y0 * T, Wd = BLD_W * T, wallY = Y + roof * T, wallH = (doorY + 1) * T - wallY;
   g.fillStyle = "rgba(0,0,0,0.2)"; g.fillRect(X + 4, (doorY + 1) * T, Wd, 4);
   g.fillStyle = "#efe3c8"; g.fillRect(X, wallY, Wd, wallH);                             // walls, a line between floors
   g.fillStyle = "#d9caa6"; for (let i = 1; i < floors; i++) g.fillRect(X, wallY + i * 2 * T - 2, Wd, 2);
@@ -413,7 +450,7 @@ function drawBuilding(g, bx0, by0, roof, floors, doorX, doorY) {   // an office 
   g.fillStyle = "#5b6b8c"; for (let r = 0; r < roof * T; r += 5) g.fillRect(X - 4, Y - 4 + r, Wd + 8, 3);
   g.fillStyle = "#3a4560"; g.fillRect(X - 4, wallY - 3, Wd + 8, 3);
   g.fillStyle = "#7d8db0"; g.fillRect(X + 4, Y - 4, Wd - 8, 2);
-  const lit = state ? state.sessions.length : 0, per = 6, gap = Math.floor((Wd - 20) / per);
+  const lit = b.sessions, per = 6, gap = Math.floor((Wd - 20) / per);
   let n = 0;                                                                            // a lit window for each session at work, ground floor first
   for (let f = 0; f < floors; f++) {
     const fy = wallY + (floors - 1 - f) * 2 * T + 9;
@@ -432,13 +469,26 @@ function drawBuilding(g, bx0, by0, roof, floors, doorX, doorY) {   // an office 
   for (let i = 0; i < 6; i++) { g.fillStyle = i % 2 ? "#fffdf6" : "#a33b4a"; g.fillRect(DX - 7 + i * 5, DY - 12, 5, 6); }
   g.fillStyle = "#b5a98f"; g.fillRect(DX - 2, DY + 14, 20, 3);
 }
-function goOutside() {
-  scene = "out"; buildOutside();
-  placePlayer(outDoor[0], outDoor[1] + 1); player.dir = "down";
-  setTimeout(() => { if (scene === "out" && !dialog) say(["Touch some grass!"]); }, 900);   // a beat to take in the view first
+async function fetchCampus() {
+  try { const r = await fetch("/campus", { cache: "no-store" }); campus = (await r.json()).offices || []; offline = false; return true; }
+  catch (e) { offline = true; return false; }
 }
-function goInside() {
-  scene = "in"; mapKey = ""; buildMap();
+async function goOutside(quiet) {          // out through the lounge's main door, onto the step of this project's building
+  await fetchCampus();
+  scene = "out"; buildOutside();
+  const b = bldgs.find(b => b.id === cur) || bldgs[0];
+  if (b) placePlayer(b.doorX, b.doorY + 1); else placePlayer(Math.floor(MW / 2), MH - 4);
+  player.dir = "down";
+  if (!quiet) setTimeout(() => { if (scene === "out" && !dialog) say(["Touch some grass!"]); }, 900);   // a beat to take in the view first
+}
+async function goInside(x, y) {           // in through a building's door: that project's office
+  const b = bldgs.find(b => b.doorX === x && b.doorY === y);
+  if (!b) return;
+  const st = await fetchState(b.id);
+  if (!st) return say([`${b.name}: the door is locked.`, "That project isn't recording any more."]);
+  if (b.id !== cur) { for (const k in slots) delete slots[k]; flights.length = 0; advisorSid = null; }
+  cur = b.id; state = st; try { history.replaceState(null, "", "?p=" + encodeURIComponent(cur)); } catch (e) {}   // a reload stays here
+  scene = "in"; mapKey = stateKey(); buildMap(); syncSlots();
   placePlayer(map[LB].indexOf("D"), LB - 1); player.dir = "up";
 }
 function placePlayer(x, y) { player.x = player.fx = x; player.y = player.fy = y; player.px = x * T; player.py = y * T; player.moving = false; }
@@ -462,7 +512,7 @@ function ask(question, choices) { openDialog([question], choices); dialog.chars 
 // ---------- talking back, always to a session: messages, approvals, tickets ----------
 async function post(path, body) {
   try {
-    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Office-Token": TOKEN }, body: JSON.stringify(body) });
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Office-Token": TOKEN }, body: JSON.stringify({ ...body, p: cur }) });
     return r.ok ? { ok: true } : { ok: false, code: r.status };
   } catch (e) { return { ok: false, code: 0 }; }
 }
@@ -553,8 +603,12 @@ function interact() {
   if (t === "Q") return openDialog([["The water cooler hums.", "Nobody here has time for small talk."]]);
   if (t === "P") return openDialog([["A very patient plant."]]);
   if (t === "E") return openDialog([["A tree. It has never once asked", "for your approval."]]);
-  if (t === "N") { const n = state ? state.sessions.length : 0; return openDialog([[`${state ? state.project : "…"} · solo-team office`, `${n} session${n === 1 ? "" : "s"} at work inside.`, "The door is open."]]); }
-  if (t === "H") return openDialog([["The office. A lit window is", "a session at work."]]);
+  if (t === "N" || t === "H") {
+    const b = bldgAt(tx, ty);
+    if (!b) return openDialog([["No offices here yet.", "Run /solo-team:office in a project", "and its building goes up."]]);
+    if (t === "H") return openDialog([[`${b.name}'s office.`, "A lit window is a session at work."]]);
+    return openDialog([[`${b.name} · office`, `${b.sessions} session${b.sessions === 1 ? "" : "s"} at work inside.`, b.waiting ? `${b.waiting} waiting for you.` : "The door is open."]]);
+  }
 }
 const W = 46;   // characters per dialogue line
 function deskPages(d) {
@@ -870,16 +924,20 @@ function insideOverlay(now, small) {
 function drawOverlay(now) {
   const small = Math.max(10, Math.round(S * 3.2)), hs = Math.max(11, Math.round(S * 3.6));
   if (scene === "in") insideOverlay(now, small);
-  else plate(`${state ? state.project : "…"}`, (outDoor[0] + 0.5) * T, (outDoor[1] - 1.6) * T, "#ffe7a3", small);   // the name over the door
+  else for (const b of bldgs) {        // the name over each door; a flag when someone in there waits for you
+    const live = campus.find(o => o.id === b.id) || b, flag = live.waiting && Math.floor(now / 500) % 2;
+    plate(live.waiting ? `! ${b.name} · ${live.waiting} waiting` : b.name, (b.doorX + 0.5) * T, (b.doorY - 1.6) * T, live.waiting ? (flag ? "#f6ad55" : "#e0913a") : "#ffe7a3", small);
+  }
   // HUD: project, recording, sessions
   cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top"; cx.textAlign = "left";
-  const title = `${state ? state.project : "…"} · office`;
+  const nsAll = campus.reduce((a, o) => a + o.sessions, 0);
+  const title = scene === "out" ? `outside · ${campus.length} office${campus.length === 1 ? "" : "s"}` : `${state ? state.project : "…"} · office`;
   cx.fillStyle = "rgba(20,22,28,0.8)"; cx.fillRect(8, 8, Math.max(cx.measureText(title).width, hs * 12) + 20, hs * 2.6);
   cx.fillStyle = "#f4efe6"; cx.fillText(title, 18, 14);
   cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`;
   const ns = state ? state.sessions.length : 0;
   cx.fillStyle = offline ? STATE_COL.blocked : state && state.recording ? STATE_COL.done : STATE_COL.waiting;
-  cx.fillText(offline ? "● office server stopped" : state && state.recording ? `● live · ${ns} session${ns === 1 ? "" : "s"}` : "● not recording: no .claude/office/", 18, 14 + hs * 1.2);
+  cx.fillText(offline ? "● office server stopped" : scene === "out" ? `● live · ${nsAll} session${nsAll === 1 ? "" : "s"} in all` : state && state.recording ? `● live · ${ns} session${ns === 1 ? "" : "s"}` : "● not recording: no .claude/office/", 18, 14 + hs * 1.2);
   // alert banner when someone waits
   const waiting = desks.filter(d => d.kind === "senior" && deskState(d).state === "waiting");
   if (waiting.length) {
@@ -890,7 +948,7 @@ function drawOverlay(now) {
     cx.fillStyle = "#22242c"; cx.fillText(msg, cv.width - w + 6, 8 + hs * 0.45);
   }
   // notices: your messages (30 s) and mail between sessions (60 s)
-  if (state) {
+  if (state && scene === "in") {
     const notes = [];
     for (const m of (state.messages || []).filter(m => state.now - m.ts < 30).slice(0, 3)) {
       notes.push({ txt: `✉ message to ${m.label || m.to}: ${m.status === "delivered" ? "delivered ✓" : "waiting for its next step"}`, col: m.status === "delivered" ? STATE_COL.done : "#cfd3dc" });
@@ -968,13 +1026,36 @@ function frame(now) {
   drawOverlay(now);
   requestAnimationFrame(frame);
 }
+const stateKey = () => state.sessions.slice(0, MAX_ROOMS).map(s => s.sid + ":" + s.name).join(",") + "|" + !!state.research;
+async function fetchState(id) {          // null when the project is off the map
+  const r = await fetch("/state?p=" + encodeURIComponent(id), { cache: "no-store" });
+  offline = false;
+  return r.ok ? r.json() : null;
+}
+let polling = false;
 async function poll() {
+  if (polling) return; polling = true;
+  try { await pollOnce(); } finally { polling = false; }
+}
+async function pollOnce() {
   try {
-    const r = await fetch("/state", { cache: "no-store" });
-    state = await r.json(); offline = false;
-    const key = state.sessions.slice(0, MAX_ROOMS).map(s => s.sid + ":" + s.name).join(",") + "|" + !!state.research;
-    if (scene === "out") { const k = state.sessions.length + ":" + clamp(Math.round(BY / (RH - 1)) + 1, 1, 5); if (k !== outKey) buildOutside(); }
-    else if (key !== mapKey) {
+    if (scene === "out") {
+      await fetchCampus();
+      if (campusKey() !== outKey) {
+        const at = bldgs.find(b => b.id === cur), dx = at ? player.x - at.doorX : 0, dy = at ? player.y - at.doorY : 0;
+        buildOutside();
+        const now = bldgs.find(b => b.id === cur);           // buildings moved: keep your place by your building
+        if (now && at) placePlayer(now.doorX + dx, now.doorY + dy);
+        if (solid(player.x, player.y) || player.x >= MW || player.y >= MH) { const b = bldgs[0]; b ? placePlayer(b.doorX, b.doorY + 1) : placePlayer(Math.floor(MW / 2), MH - 4); }
+      }
+      return;
+    }
+    const st = await fetchState(cur);
+    if (scene !== "in") return;                                // walked out while waiting for it
+    if (!st) return goOutside(true);                           // this project left the map
+    state = st;
+    const key = stateKey();
+    if (key !== mapKey) {
       const oldBY = BY; mapKey = key; buildMap();
       if (BY !== oldBY) placePlayer(player.x, player.y + BY - oldBY);   // rows added or removed above: keep your place
       if (solid(player.x, player.y) || player.x >= MW || player.y >= MH) placePlayer(LX + 13, LB - 2);
@@ -983,7 +1064,11 @@ async function poll() {
     document.title = `${state.project} · solo-team office`;
   } catch (e) { offline = true; }
 }
-resize(); buildMap(); poll(); setInterval(poll, POLL_MS); requestAnimationFrame(frame);
+async function start() {                 // into the project the link names; otherwise, outside
+  if (cur) { buildMap(); await poll(); if (scene === "in" && state) return; }
+  await goOutside(true);
+}
+resize(); start().then(() => setInterval(poll, POLL_MS)); requestAnimationFrame(frame);
 </script>
 </body>
 </html>

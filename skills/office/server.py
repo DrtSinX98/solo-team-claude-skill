@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""solo-team office: a local view of a project's sessions and agents, and a way to talk to them.
+"""solo-team office: a local view of each project's sessions and agents, and a way to talk to them.
 
-Serves index.html and /state (JSON) on 127.0.0.1. State is rebuilt from
+One server for all projects on the map: the projects listed in the registry
+(~/.claude/solo-team/offices.json) that still have a .claude/office/ folder. Serves index.html,
+/campus (the buildings outside) and /state?p=<id> (one project's office) on 127.0.0.1. State is rebuilt from
 .claude/office/events.jsonl (written by the plugin's hooks, for every session of the project,
 worktrees included), the roster in .claude/agents/*.md, docs/TICKETS.md, docs/RESEARCH_MAP.md,
 docs/research/neon/ and .claude/sessions/pending-messages.md. Standard library only.
@@ -9,19 +11,22 @@ docs/research/neon/ and .claude/sessions/pending-messages.md. Standard library o
 POST /say (a message to a session) and /decide (Allow/Deny) take the user's input from the page and leave it in
 .claude/office/inbox/ and .claude/office/decisions/ for the hooks to deliver. They need the
 per-run token embedded in the page and a same-origin request, so no other website can use them.
-The server writes only inside .claude/office/.
+The server writes only inside the projects' .claude/office/ folders and the registry.
 
-Usage: server.py --project DIR [--port 4777] [--port-file FILE]
+Usage: server.py --register DIR                 add a project to the map, print its id, exit
+       server.py [--project DIR] [--port 4777] [--port-file FILE]
 Takes the first free port from --port (up to 20 tries) and writes it to --port-file.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
 import secrets
 import time
-from collections import deque
+from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONE_SHOW_S = 20          # a finished agent stays at its desk this long
@@ -33,6 +38,42 @@ TAIL_LINES = 4000         # events read per refresh
 MAX_TEXT = 1000           # longest message the office accepts
 KEEP_DELIVERED = 50       # delivered messages kept for the page
 ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+REGISTRY = os.path.join(os.path.expanduser("~"), ".claude", "solo-team", "offices.json")
+
+
+def office_id(root):
+    return hashlib.sha1(root.encode()).hexdigest()[:10]
+
+
+def registered(path):
+    try:
+        ps = json.load(open(path, encoding="utf-8")).get("projects", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [p for p in ps if isinstance(p, str)]
+
+
+def register(path, root):
+    root = os.path.abspath(root)
+    ps = registered(path)
+    if root not in ps:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"projects": ps + [root]}, f, indent=1)
+        os.replace(tmp, path)
+    return office_id(root)
+
+
+def offices(path):
+    """The projects on the map: registered, and still recording (a .claude/office/ folder)."""
+    out = [{"id": office_id(r), "root": r, "name": os.path.basename(r) or r}
+           for r in registered(path) if os.path.isdir(os.path.join(r, ".claude", "office"))]
+    dup = Counter(o["name"] for o in out)
+    for o in out:                       # two projects with the same folder name: add the parent's
+        if dup[o["name"]] > 1:
+            o["name"] = f"{o['name']} ({os.path.basename(os.path.dirname(o['root']))})"
+    return out
 
 
 def frontmatter(path):
@@ -378,7 +419,7 @@ def build_state(root):
 
 
 class Handler(BaseHTTPRequestHandler):
-    root = "."
+    registry = REGISTRY
     token = ""
     port = 0
 
@@ -393,20 +434,37 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _office(self, oid):
+        return next((o for o in offices(self.registry) if o["id"] == oid), None)
+
     def do_GET(self):
-        path = self.path.split("?")[0]
+        u = urlsplit(self.path)
+        path = u.path
         if path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 page = f.read().replace(b"__OFFICE_TOKEN__", self.token.encode())
             return self._send(200, page, "text/html; charset=utf-8")
         if path == "/state":
-            office = os.path.join(self.root, ".claude", "office")
-            if os.path.isdir(office):             # heartbeat: tells the hooks the page is open
-                with open(os.path.join(office, "viewer"), "w") as f:
-                    f.write(str(time.time()))
-            return self._send(200, json.dumps(build_state(self.root)).encode(), "application/json")
+            o = self._office((parse_qs(u.query).get("p") or [""])[0])
+            if not o:
+                return self._send(404, b'{"ok":false,"error":"no such office"}', "application/json")
+            office = os.path.join(o["root"], ".claude", "office")
+            with open(os.path.join(office, "viewer"), "w") as f:   # heartbeat: tells this project's hooks the page is open on it
+                f.write(str(time.time()))
+            st = build_state(o["root"])
+            st["id"], st["project"] = o["id"], o["name"]
+            return self._send(200, json.dumps(st).encode(), "application/json")
+        if path == "/campus":                     # the buildings outside: one per project, no heartbeat
+            out = []
+            for o in offices(self.registry):
+                st = build_state(o["root"])
+                waiting = sum(s["state"] == "waiting" for s in st["sessions"]) + \
+                    sum(r["state"] == "waiting" for s in st["sessions"] for r in s["runs"])
+                out.append({"id": o["id"], "name": o["name"], "sessions": len(st["sessions"]),
+                            "rooms": sum(s["kind"] != "lead" for s in st["sessions"]), "waiting": waiting})
+            return self._send(200, json.dumps({"offices": out}).encode(), "application/json")
         if path == "/health":
-            return self._send(200, json.dumps({"ok": True, "project": os.path.abspath(self.root)}).encode(), "application/json")
+            return self._send(200, json.dumps({"ok": True, "app": "solo-team office", "offices": len(offices(self.registry))}).encode(), "application/json")
         self._send(404, b"{}", "application/json")
 
     def _allowed(self):
@@ -428,9 +486,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(n, 8192)) or b"{}")
         except ValueError:
             return self._send(400, b'{"ok":false}', "application/json")
-        office = os.path.join(self.root, ".claude", "office")
-        if not os.path.isdir(office):
+        o = self._office(str(body.get("p", "")))
+        if not o:
             return self._send(409, b'{"ok":false,"error":"not recording"}', "application/json")
+        office = os.path.join(o["root"], ".claude", "office")
         if path == "/say":
             to, text = str(body.get("to", "")), str(body.get("text", "")).strip()
             if not ID_RE.match(to) or not to.startswith("s:") or not text:    # only sessions take messages
@@ -473,11 +532,18 @@ def prune(d, keep):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--project", default=".")
+    p.add_argument("--register", metavar="DIR", help="add a project to the map, print its id and exit")
+    p.add_argument("--project", metavar="DIR", help="add a project to the map, then serve")
+    p.add_argument("--registry", default=REGISTRY)
     p.add_argument("--port", type=int, default=4777)
     p.add_argument("--port-file")
     a = p.parse_args()
-    Handler.root = os.path.abspath(a.project)
+    Handler.registry = a.registry
+    if a.register:
+        print(register(a.registry, a.register))
+        return
+    if a.project:
+        register(a.registry, a.project)
     srv = None
     for port in range(a.port, a.port + 20):
         try:
@@ -491,7 +557,7 @@ def main():
     if a.port_file:
         with open(a.port_file, "w") as f:
             f.write(str(port))
-    print(f"solo-team office: http://127.0.0.1:{port}/  ({Handler.root})", flush=True)
+    print(f"solo-team office: http://127.0.0.1:{port}/  ({len(offices(a.registry))} on the map)", flush=True)
     srv.serve_forever()
 
 
