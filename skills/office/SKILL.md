@@ -48,7 +48,7 @@ Juniors' desks are view-only, as in Claude Code: a subagent takes its work from 
 
 Messages are shown as the user's own instruction, sent from the office. An idle session can't be woken by a hook; the message waits for the next prompt.
 
-What else is in the building: a letter flies between rooms when one session messages another (`SendMessage`); the **mailbox** holds unread messages for sessions that weren't running (`.claude/sessions/pending-messages.md`); the **Neon hand-off table**, minded by a small comet creature (it hops when a prompt waits for you, sleeps when there's nothing), shows the research advisor's hand-offs in `docs/research/neon/` (a prompt waiting for the user to run in Neon, a result waiting for the fact-check); Neon itself runs outside Claude Code and isn't watched; the **hire board** lists the roster in `.claude/agents/` with each agent's last result.
+What else is in the building: a letter flies between rooms when one session messages another (`SendMessage`); the **mailbox** holds unread messages for sessions that weren't running (`.claude/sessions/pending-messages.md`); the advisor's **researcher** and **co-advisor** (`.claude/guests.json`: a CLI such as Gemini CLI or Codex, a Claude session, or by hand) each have a table and an original creature that shows when it is consulted, has replied, or has a result waiting for the fact-check, with a letter from the advisor's room and back; pressing E shows the last exchange, read-only, since they only talk through the advisor; the **hire board** lists the roster in `.claude/agents/` with each agent's last result.
 
 ## Notes
 

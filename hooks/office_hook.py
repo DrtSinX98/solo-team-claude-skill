@@ -14,6 +14,7 @@ Never fails: any error exits 0 with no output.
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -56,6 +57,9 @@ def detail(tool, inp):
     if tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit") and path:
         return os.path.basename(str(path))
     if tool == "Bash":
+        role = guest_role(inp)
+        if role:
+            return "guest.py " + role
         words = str(inp.get("command", "")).split()
         return words[0] if words else ""
     if tool in ("Grep", "Glob"):
@@ -71,6 +75,21 @@ def detail(tool, inp):
         return first[:60]
     if tool == "Skill":
         return str(inp.get("skill", inp.get("name", "")))[:40]
+    return ""
+
+
+def guest_role(inp):
+    """The role a Bash call sends a message to through the research advisor's guest.py, if it does."""
+    cmd = str((inp or {}).get("command", "")) if isinstance(inp, dict) else ""
+    if "guest.py" not in cmd:
+        return ""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return ""
+    for i, w in enumerate(words[:-1]):
+        if w.endswith("research-advisor/guest.py") and words[i + 1] in ("researcher", "co-advisor"):
+            return words[i + 1]
     return ""
 
 
@@ -222,6 +241,8 @@ def main():
             inp = data.get("tool_input") or {}
             row["spawn"] = str(inp.get("subagent_type") or "general-purpose")[:40]
             row["task"] = str(inp.get("description", ""))[:120]
+        if ev == "PreToolUse" and tool == "Bash" and guest_role(data.get("tool_input")):
+            row["guest"] = guest_role(data.get("tool_input"))
         if ev == "PreToolUse" and tool == "SendMessage":
             row["to"] = str((data.get("tool_input") or {}).get("to", ""))[:40]
     elif ev == "Notification":

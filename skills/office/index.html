@@ -122,14 +122,15 @@ function buildMap() {
   if (state && state.research) spots.push({ kind: "research", x: 7, w: 4 });
   for (const b of spots) for (let x = b.x; x < b.x + b.w; x++) map[11][x] = "B";
   map[11][20] = "M";                                            // mailbox
-  map[12][23] = "N";                                            // Neon hand-off tray: Neon runs outside, this only shows the files
-  map[12][24] = "V";                                            // the Neon creature that minds the tray
+  for (const sp of Object.values(SPOTS)) { map[sp.y][sp.cx - 1] = "N"; map[sp.y][sp.cx] = "V"; }   // the advisor's researcher and co-advisor
   map[15][2] = "Q";                                             // water cooler
   for (const [x, y] of [[1, 10], [MW - 2, 10], [1, MH - 2], [MW - 2, MH - 2]]) map[y][x] = "P";
   map[MH - 1][13] = "D";                                        // the way out
   bg.width = MW * T; bg.height = MH * T; world.width = MW * T; world.height = MH * T;
   drawStatic();
 }
+const SPOTS = { researcher: { cx: 24, y: 12 }, "co-advisor": { cx: 24, y: 15 } };   // a table and its creature
+const spotAt = (x, y) => Object.keys(SPOTS).find(k => SPOTS[k].y === y && (x === SPOTS[k].cx || x === SPOTS[k].cx - 1));
 const solid = (x, y) => x < 0 || y < 0 || x >= MW || y >= MH || "WXSKPQBMNVD".includes(map[y][x]);
 const roomOf = sid => rooms.find(r => r.sid === sid);
 const sessionOf = sid => state && state.sessions.find(s => s.sid === sid);
@@ -201,9 +202,26 @@ function syncSlots() {
 }
 function runAt(d) { const s = sessionOf(d.sid), id = slots[d.sid] && slots[d.sid][d.slot]; return s && id ? s.runs.find(r => r.id === id) : null; }
 function overflow(sid) { const s = sessionOf(sid); return s ? Math.max(0, s.runs.length - SLOTS) : 0; }
+function guest(role) { return (state && state.guests && state.guests[role]) || { kind: "manual", state: "idle", last: null }; }
+function guestWho(role) {
+  const g = guest(role);
+  if (g.kind === "cli") return g.cli + (g.model ? " " + g.model : "");
+  if (g.kind === "session") return "session " + g.name;
+  return role === "researcher" ? "Neon hand-off" : "claude -p";
+}
+function guestMood(role, now) {      // what the creature shows: busy, waiting for you, something to check, just answered, asleep
+  const g = guest(role), nc = neonCounts(), age = g.last && state ? state.now - g.last.ts : 1e9;
+  if (g.kind === "session") return null;
+  if (g.state === "working") return { text: "⋯", col: STATE_COL.working, busy: true };
+  if (role === "researcher" && nc.check) return { text: "… to check", col: STATE_COL.working };
+  if (role === "researcher" && nc.run && g.kind === "manual") return { text: "!", col: STATE_COL.waiting, hop: true };
+  if (g.last && g.last.ok === false && age < 600) return { text: "✗ failed", col: STATE_COL.blocked };
+  if (g.last && g.last.ok && age < 60) return { text: "✓ replied", col: STATE_COL.done };
+  return { text: "z z", col: STATE_COL.idle, sleep: true };
+}
 function neonCounts() { const items = (state && state.neon) || []; return { run: items.filter(i => i.stage === "prompt").length, check: items.filter(i => i.stage === "result").length }; }
 function asksOf(s) {             // permission requests in a session: its own and its juniors' (they reach you through the senior)
-  const what = a => String(a || "").replace(/^Asks to use /, "");
+  const what = a => String(a || "").replace(/^Asks to (use )?/, "");
   const out = s.rid ? [{ rid: s.rid, who: s.name, what: what(s.action) }] : [];
   for (const r of s.runs) if (r.rid && !r.end) out.push({ rid: r.rid, who: `${r.type} (${s.name})`, what: what(r.action), type: r.type });
   return out;
@@ -366,7 +384,7 @@ function interact() {
   if (b && b.kind === "research") return openDialog(researchPages());
   if (b && b.kind === "hire") return openDialog(hirePages());
   if (t === "M") return openDialog(mailPages());
-  if (t === "N" || t === "V") return openDialog(neonPages());
+  if (t === "N" || t === "V") return openDialog(guestPages(spotAt(tx, ty)));
   if (t === "Q") return openDialog([["The water cooler hums.", "Nobody here has time for small talk."]]);
   if (t === "P") return openDialog([["A very patient plant."]]);
   if (t === "D") return openDialog([["The door out. The agents keep working", "whether you watch or not."]]);
@@ -448,11 +466,22 @@ function mailPages() {
   }
   return pages;
 }
+function guestPages(role) {
+  const g = guest(role), L = g.last;
+  const head = [`${role.toUpperCase()} · ${guestWho(role)}`, "Works for the advisor only: you reach it", "through the advisor, who asks you first."];
+  if (g.kind === "session") head.push(`A Claude Code session; its room shows it.`);
+  const pages = [head];
+  if (L) pages.push([`Last: ${g.state === "working" ? "working" : L.ok ? "replied" : L.ok === false ? "failed" : "sent"} · ${dur(state.now - L.ts)} ago`,
+                     ...wrap(L.about || L.in || "", W).slice(0, 2), ...(L.out ? [short(L.out, W)] : []), ...(L.error ? wrap(L.error, W).slice(0, 1) : [])]);
+  if (role === "researcher") pages.push(...neonPages());
+  return pages;
+}
 function neonPages() {
   const items = (state && state.neon) || [];
-  if (!items.length) return [["NEON HAND-OFFS · empty", "Neon runs outside, with you. The research", "advisor leaves a prompt here when a question", "needs a wide sweep; its answer comes back", "here to be fact-checked."]];
-  const what = { prompt: "prompt ready: run it in Neon, save the answer as …-result.md", result: "result back: waiting for the advisor's fact-check", checked: "checked by the advisor" };
-  return [["NEON HAND-OFFS · docs/research/neon/", ...items.slice(0, 4).map(i => `· ${short(i.slug, 20)}: ${what[i.stage].split(":")[0]}`)],
+  if (!items.length) return [["PROMPTS AND RESULTS · none yet", "The advisor writes a prompt here when a", "question needs a wide sweep; the answer", "comes back here to be fact-checked."]];
+  const what = { prompt: guest("researcher").kind === "manual" ? "prompt ready: run it in Neon, save the answer as …-result.md" : "prompt ready: not sent yet",
+                 result: "result back: waiting for the advisor's fact-check", checked: "checked by the advisor" };
+  return [["PROMPTS AND RESULTS · docs/research/neon/", ...items.slice(0, 4).map(i => `· ${short(i.slug, 20)}: ${what[i.stage].split(":")[0]}`)],
           ...items.filter(i => i.stage !== "checked").slice(0, 3).map(i => [i.slug.slice(0, W), ...wrap(what[i.stage], W)])];
 }
 
@@ -461,12 +490,18 @@ function trackMail() {
   for (const m of (state && state.mail) || []) {
     if (seenMail.has(m.id)) continue;
     seenMail.add(m.id);
-    const a = roomOf(m.sid), b = roomOf(m.to_sid);
+    const a = anchor(m.sid, m.from_spot), b = anchor(m.to_sid, m.to_spot);
     if (!a || !b || state.now - m.ts > 15) continue;
-    const pts = [[a.x0 + 6, 4], [a.x0 + 6, RH - 1], [a.x0 + 6, RH + 0.5], [b.x0 + 6, RH + 0.5], [b.x0 + 6, RH - 1], [b.x0 + 6, 4]];
+    const pts = [...a.out, [a.out[a.out.length - 1][0], RH + 0.5], [b.in[0][0], RH + 0.5], ...b.in];
     let len = 0; for (let i = 1; i < pts.length; i++) len += Math.abs(pts[i][0] - pts[i - 1][0]) + Math.abs(pts[i][1] - pts[i - 1][1]);
-    flights.push({ pts, len, t0: performance.now(), to: m.to_sid, from: m.from, about: m.about });
+    flights.push({ pts, len, t0: performance.now(), to: m.to_sid || "", from: m.from, about: m.about });
   }
+}
+function anchor(sid, spot) {      // where a letter leaves from or lands: a senior's desk (via its door) or a guest's creature
+  if (spot) { const s = SPOTS[spot]; if (!s) return null; const p = [s.cx, s.y - 1]; return { out: [p], in: [p] }; }
+  const r = roomOf(sid); if (!r) return null;
+  const desk = [r.x0 + 6, 4], door = [r.x0 + 6, RH - 1];
+  return { out: [desk, door], in: [door, desk] };
 }
 function flightPos(f, now) {
   let d = (now - f.t0) / 1000 * MAIL_SPEED;
@@ -491,14 +526,15 @@ function drawWorld(now) {
       g.fillRect(b.x * T + 6 + (i % 4) * 13, 11 * T - 7 + Math.floor(i / 4) * 7, 9, 5);
     }
   }
-  { const nc = neonCounts(), X = 23 * T, Y = 12 * T;      // papers in the trays: left, prompts to run; right, results to check
+  { const nc = neonCounts(), X = (SPOTS.researcher.cx - 1) * T, Y = SPOTS.researcher.y * T;      // papers in the trays: left, prompts to run; right, results to check
     for (let i = 0; i < Math.min(nc.run, 3); i++) { g.fillStyle = i % 2 ? "#fff6c8" : "#ffe7a3"; g.fillRect(X, Y + 2 - i * 2, 5, 2); }
     for (let i = 0; i < Math.min(nc.check, 3); i++) { g.fillStyle = i % 2 ? "#ffffff" : "#d9f0ff"; g.fillRect(X + 11, Y + 2 - i * 2, 5, 2); } }
   if (pendingCount()) { g.fillStyle = "#e5484d"; g.fillRect(20 * T + 13, 11 * T - 6, 2, 9); g.fillRect(20 * T + 13, 11 * T - 6, 5, 3); }   // flag up
   const order = [];
   for (const d of desks) order.push({ y: d.sy * T, draw: () => drawDeskAndAgent(g, d, now) });
   order.push({ y: player.py + 1, draw: () => drawPlayer(g) });
-  order.push({ y: 12 * T, draw: () => drawNeon(g, now) });
+  order.push({ y: SPOTS.researcher.y * T, draw: () => drawNeon(g, now) });
+  order.push({ y: SPOTS["co-advisor"].y * T, draw: () => drawCoAdvisor(g, now) });
   order.sort((a, b) => a.y - b.y).forEach(o => o.draw());
   for (let i = flights.length - 1; i >= 0; i--) {
     const p = flightPos(flights[i], now);
@@ -529,10 +565,11 @@ function drawDeskAndAgent(g, d, now) {
   else if (s === "blocked") screen = "#fc8181";
   drawDesk(g, d, screen);
 }
-function drawNeon(g, now) {      // an original little comet creature that minds the Neon tray (Neon itself runs outside)
-  const nc = neonCounts(), X = 24 * T, base = 12 * T;
-  const hop = nc.run ? Math.round(Math.abs(Math.sin(now / 160)) * 3) : 0, bob = nc.run ? 0 : Math.round(Math.sin(now / 420));
-  const Y = base - hop + bob, sleep = !nc.run && !nc.check, blink = Math.floor(now / 160) % 26 === 0;
+function drawNeon(g, now) {      // the researcher: an original little comet creature (the CLI or Neon itself runs outside)
+  const m = guestMood("researcher", now); if (!m) return;
+  const X = SPOTS.researcher.cx * T, base = SPOTS.researcher.y * T;
+  const hop = m.hop ? Math.round(Math.abs(Math.sin(now / 160)) * 3) : 0, bob = m.busy ? Math.round(Math.sin(now / 110)) : m.hop ? 0 : Math.round(Math.sin(now / 420));
+  const Y = base - hop + bob, sleep = !!m.sleep, blink = Math.floor(now / 160) % 26 === 0;
   g.fillStyle = "rgba(0,0,0,0.18)"; g.fillRect(X + 4, base + 14, 8, 2);
   const glow = (a) => `rgba(111,243,230,${a})`, flick = 0.75 + 0.25 * Math.sin(now / 120);
   g.fillStyle = glow(0.95 * flick); g.fillRect(X + 12, Y + 10, 3, 2);       // comet tail, curling up behind it
@@ -554,6 +591,27 @@ function drawNeon(g, now) {      // an original little comet creature that minds
     g.fillStyle = "#1a1a2e"; g.fillRect(X + 6, Y + 7, 1, 2); g.fillRect(X + 9, Y + 7, 1, 2);
     g.fillStyle = "#f29bb5"; g.fillRect(X + 4, Y + 9, 1, 1); g.fillRect(X + 11, Y + 9, 1, 1);
   }
+}
+function drawCoAdvisor(g, now) { // the co-advisor: an original round amber creature with spectacles
+  const m = guestMood("co-advisor", now); if (!m) return;
+  const X = SPOTS["co-advisor"].cx * T, base = SPOTS["co-advisor"].y * T;
+  const Y = base + (m.busy ? Math.round(Math.sin(now / 110)) : Math.round(Math.sin(now / 520))), blink = Math.floor(now / 170) % 30 === 0;
+  g.fillStyle = "rgba(0,0,0,0.18)"; g.fillRect(X + 4, base + 14, 8, 2);
+  const shine = 0.7 + 0.3 * Math.sin(now / 150);
+  g.fillStyle = `rgba(255,214,102,${shine})`; g.fillRect(X + 7, Y + 1, 2, 2); g.fillRect(X + 3, Y + 3, 2, 1); g.fillRect(X + 11, Y + 3, 2, 1);   // little rays
+  const blob = (inset, col) => {
+    g.fillStyle = col;
+    g.fillRect(X + 5 + inset, Y + 4 + inset, 6 - 2 * inset, 1); g.fillRect(X + 4 + inset, Y + 5 + inset, 8 - 2 * inset, 1);
+    g.fillRect(X + 3 + inset, Y + 6, 10 - 2 * inset, 6); g.fillRect(X + 4 + inset, Y + 12 - inset, 8 - 2 * inset, 1); g.fillRect(X + 5 + inset, Y + 13 - inset, 6 - 2 * inset, 1);
+  };
+  blob(0, "#7a3e12"); blob(1, "#e0913a");
+  g.fillStyle = "#f6c27a"; g.fillRect(X + 6, Y + 10, 4, 2);
+  g.fillStyle = "#7a3e12"; g.fillRect(X + 5, Y + 14, 2, 1); g.fillRect(X + 9, Y + 14, 2, 1);
+  g.fillStyle = "#fffdf6"; g.fillRect(X + 4, Y + 6, 4, 4); g.fillRect(X + 8, Y + 6, 4, 4);                       // spectacles
+  g.fillStyle = "#e0913a"; g.fillRect(X + 5, Y + 7, 2, 2); g.fillRect(X + 9, Y + 7, 2, 2);
+  g.fillStyle = "#1a1a2e";
+  if (m.sleep || blink) { g.fillRect(X + 5, Y + 8, 2, 1); g.fillRect(X + 9, Y + 8, 2, 1); }
+  else { g.fillRect(X + 6, Y + 7, 1, 2); g.fillRect(X + 9, Y + 7, 1, 2); }
 }
 function drawPlayer(g) {
   const pal = palette("you", "player"), X = Math.round(player.px) + 2, Y = Math.round(player.py) + 1;
@@ -603,10 +661,13 @@ function drawOverlay(now) {
     else if (s === "blocked") bubble("✗ blocked", cxw, top, STATE_COL.blocked);
   }
   const n = pendingCount(); if (n) plate(`${n} waiting`, 20.5 * T, 12 * T, "#f6ad55", small);
-  { const nc = neonCounts(), top = 12 * T - 2 - (nc.run ? Math.abs(Math.sin(now / 160)) * 3 : 0);
-    if (nc.run) bubble("!", 24.5 * T, top, STATE_COL.waiting); else if (nc.check) bubble("…", 24.5 * T, top, STATE_COL.working); else bubble("z z", 24.5 * T, top, STATE_COL.idle); }
-  { const nc = neonCounts(), bits = [nc.run && `${nc.run} to run`, nc.check && `${nc.check} to check`].filter(Boolean);
-    plate(bits.length ? `Neon · ${bits.join(" · ")}` : "Neon hand-offs", 23.5 * T, 13 * T, nc.run ? "#f6ad55" : nc.check ? STATE_COL.working : "#cfd3dc", small); }
+  for (const role of Object.keys(SPOTS)) {
+    const sp = SPOTS[role], m = guestMood(role, now);
+    if (m) bubble(m.text, (sp.cx + 0.5) * T, sp.y * T - 2 - (m.hop ? Math.abs(Math.sin(now / 160)) * 3 : 0), m.col);
+    const nc = neonCounts(), g = guest(role);   // while a send is out, its own prompt has no result yet: don't count it
+    const bits = role === "researcher" ? [nc.run && g.state !== "working" && `${nc.run} ${g.kind === "manual" ? "to run" : "not sent"}`, nc.check && `${nc.check} to check`].filter(Boolean) : [];
+    plate(`${role} · ${guestWho(role)}${bits.length ? " · " + bits.join(" · ") : ""}`, sp.cx * T, (sp.y + 1) * T, m ? m.col : "#cfd3dc", small);
+  }
   // HUD: project, recording, sessions
   cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top"; cx.textAlign = "left";
   const title = `${state ? state.project : "…"} · office`;

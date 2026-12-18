@@ -55,7 +55,7 @@ For an **existing project**, list the files you will create and the diffs you wi
 | `.claude/agents/surveyor.md`, `code-writer.md`, `implementer.md`, `code-reviewer.md` | `agents/` | always |
 | `.claude/agents/ui-reviewer.md` | `agents/ui-reviewer.md` | the project has a UI |
 | `.claude/agents/researcher.md`, `report-writer.md` | `agents/researcher.md`, `agents/report-writer.md` | research or both |
-| `.claude/settings.json` | `settings.json` | always (if the file exists, merge the two `env` keys into it as a proposed diff) |
+| `.claude/settings.json` | `settings.json` | always (if the file exists, merge the two `env` keys and the `permissions.ask` rule into it as a proposed diff) |
 | `.claude/office/` (empty folder) and a `.claude/office/` line in `.gitignore` | — | always: opts the project into the office's activity recording (`/solo-team:office`) |
 | `.githooks/pre-commit` | `pre-commit` | the user wants it (default yes when secrets are involved) |
 

@@ -2,5 +2,10 @@
   "env": {
     "PONYTAIL_DEFAULT_MODE": "off",
     "PONYTAIL_SUBAGENT_MATCHER": "^(code-writer|implementer|code-reviewer)$"
+  },
+  "permissions": {
+    "ask": [
+      "Bash(*research-advisor/guest.py*)"
+    ]
   }
 }

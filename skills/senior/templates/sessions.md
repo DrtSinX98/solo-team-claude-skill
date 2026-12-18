@@ -11,6 +11,7 @@ Several Claude Code sessions can work here at once. One is the **lead**; every o
 - **Shared folder** `.claude/sessions/` in the main checkout (git-ignored), found from any worktree as the folder above `git rev-parse --path-format=absolute --git-common-dir`. It holds each lane's notes (`<lane>.md`, written only by that lane) and `pending-messages.md`.
 - **Tickets** for a lane carry `lane: <lane>`. A senior takes its lane's **Now** tickets from the lead's copy (`git show main:{{DOCS_DIR}}/TICKETS.md`), commits on its lane branch with the ticket id, and reports each finished ticket to the lead; only the lead edits `TICKETS.md` and lands lane branches on `main` (§{{GIT_SECTION}}), after verifying them.
 - No session starts, clones or branches another session, and no session works in another's worktree.
+- The researcher and co-advisor (`.claude/guests.json`) work only for the advisor, the lead running `/solo-team:research-advisor`, and only with the owner's yes for each message. A senior that needs research asks the lead.
 
 **Messages between sessions** (Claude Code's `SendMessage`, addressed by session name):
 - Send only to a running session. If it isn't running or the send fails, add the message under `## <lane>` in `.claude/sessions/pending-messages.md` as `### <date> from <sender>` with the text below it. A session reads its section when it starts and appends ` · read <date>` to each heading it read.

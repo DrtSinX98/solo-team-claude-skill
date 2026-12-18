@@ -140,6 +140,8 @@ def action_text(e):
              "Agent": "Briefing", "Task": "Briefing", "Skill": "Loading skill", "TodoWrite": "Updating todos"}
     if tool == "SendMessage":
         return f"Messaging {e.get('to', '')}".strip()
+    if tool == "Bash" and det.startswith("guest.py "):
+        return f"Consulting the {det[9:]}"
     v = verbs.get(tool, tool)
     return (v + " " + det).strip() if det else v
 
@@ -188,6 +190,25 @@ def neon(root):
     return out[:6]
 
 
+def guest_roles(root):
+    """Who fills the advisor's researcher and co-advisor roles (.claude/guests.json): a CLI, a session, or by hand."""
+    try:
+        cfg = json.load(open(os.path.join(root, ".claude", "guests.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    out = {}
+    for role in ("researcher", "co-advisor"):
+        c = cfg.get(role) if isinstance(cfg, dict) else None
+        if isinstance(c, dict) and c.get("cli"):
+            who = {"kind": "cli", "cli": str(c["cli"])[:20], "model": str(c.get("model", ""))[:40]}
+        elif isinstance(c, dict) and c.get("session"):
+            who = {"kind": "session", "name": str(c["session"])[:40]}
+        else:
+            who = {"kind": "manual"}
+        out[role] = dict(who, state="idle", last=None)
+    return out
+
+
 def new_session(sid, ts):
     return {"sid": sid, "name": "", "lane": "", "dir": "", "branch": "", "start": ts, "last": ts, "ended": None,
             "state": "idle", "since": None, "action": "", "recent": [], "note": "", "runs": []}
@@ -202,11 +223,26 @@ def build_state(root):
     runs = {}                      # agent_id -> run
     pending = {}                   # (session, agent type) -> deque of task descriptions from Agent calls
     mail = []
+    guests = guest_roles(root)
+    caller = {}                    # role -> session id that last consulted it
     for e in events:
         ev, aid, sid = e.get("ev"), e.get("aid"), e.get("sid", "")
         ts = e.get("ts", now)
+        if ev in ("GuestStart", "GuestEnd") and e.get("role") in guests:
+            g = guests[e["role"]]
+            if ev == "GuestStart":
+                g["state"], g["last"] = "working", {"ts": ts, "about": e.get("about", ""), "in": e.get("in", ""), "out": "", "ok": None}
+            else:
+                g["state"] = "idle"
+                g["last"] = dict(g["last"] or {"about": "", "in": ""}, ts=ts, out=e.get("out", ""), ok=e.get("ok"), error=e.get("error", ""))
+                if e.get("ok") and caller.get(e["role"]):
+                    mail.append({"id": f"{e['role']}-{ts}", "ts": ts, "sid": "", "from_spot": e["role"], "to_sid": caller[e["role"]], "aid": "", "to": "", "about": "reply"})
+            continue
         if not sid:
             continue
+        if ev == "PreToolUse" and not aid and e.get("guest") in guests:
+            caller[e["guest"]] = sid
+            mail.append({"id": f"{sid}-{ts}-g", "ts": ts, "sid": sid, "to_spot": e["guest"], "aid": "", "to": e["guest"], "about": ""})
         s = sessions.get(sid)
         if s is None or (ev == "SessionStart" and s["ended"]):
             s = sessions[sid] = new_session(sid, ts)
@@ -267,7 +303,8 @@ def build_state(root):
         except (OSError, ValueError):
             pass
     for p in asks:                      # an open permission request means "waiting for you"
-        what = f"Asks to use {p.get('tool', '')} {p.get('detail', '')}".strip()
+        det = p.get("detail", "")
+        what = f"Asks to send to the {det[9:]}" if det.startswith("guest.py ") else f"Asks to use {p.get('tool', '')} {det}".strip()
         if p.get("aid") and p["aid"] in runs and runs[p["aid"]]["end"] is None:
             r = runs[p["aid"]]
             r["state"], r["action"], r["rid"] = "waiting", what, p["rid"]
@@ -304,6 +341,12 @@ def build_state(root):
     for m in mail[-40:]:
         if now - m["ts"] > MAIL_SHOW_S:
             continue
+        if m.get("to_spot") or m.get("from_spot"):          # to or from the researcher / co-advisor
+            m["from"] = m.get("from_spot") or names.get(m["sid"], "")
+            m["to"] = m.get("to_spot") or names.get(m.get("to_sid"), "")
+            if m["from"] and m["to"]:
+                recent_mail.append(m)
+            continue
         m["from"] = names.get(m["sid"], "")
         target = next((s for s in shown if s["name"] == m["to"] or s["lane"] == m["to"]), None)
         if m["aid"] or not target or target["sid"] == m["sid"]:
@@ -325,6 +368,7 @@ def build_state(root):
         "tickets": tickets(root),
         "research": research(root),
         "neon": neon(root),
+        "guests": guests,
         "mail": recent_mail[-10:],
         "pending_mail": pending_mail(root),
         "recording": os.path.isdir(office),
