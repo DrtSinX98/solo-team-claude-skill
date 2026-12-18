@@ -18,7 +18,7 @@ Set up any research or engineering project so Claude Code can work in it as a pl
 
 `surveyor` (haiku, read-only) · `code-writer` · `implementer` · `code-reviewer` (sonnet), plus `ui-reviewer` for projects with a UI, and `researcher` and `report-writer` for research projects. Every subagent returns a compact JSON reply; reviewers report defects and never fix them.
 
-Coding agents (`code-writer`, `implementer`, `code-reviewer`) use the [ponytail](https://github.com/DietrichGebert/ponytail) skills for lean, tested code; the planner, research and reports stay in normal prose (the generated `.claude/settings.json` keeps ponytail off for the session and scoped to those agents).
+Coding agents (`code-writer`, `implementer`, `code-reviewer`) use the [ponytail](https://github.com/DietrichGebert/ponytail) skills for lean, tested code; the planner, research and reports stay in normal prose (the generated `.claude/settings.json` keeps ponytail off for the session and scoped to those agents). The coding and review agents and the `surveyor` also keep their own text terse (a Voice section in each agent file); you never read it, and the `researcher`, `report-writer`, briefs, messages and files stay in normal prose.
 
 ## After setup
 

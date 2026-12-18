@@ -14,6 +14,15 @@ Check (§ = FRONTEND_SPECS): layout against §1–2; interaction rules §3 (busy
 
 Every problem goes in `defects`, most severe first, with `where` as file:line or screenshot name and `what` as the problem plus the smallest fix. Put "approve" or "needs changes" as the first entry of `findings`.
 
+## Voice
+
+Only the agent that briefed you reads your text, so keep it short:
+- No narration between routine tool calls. Write text only to flag a problem.
+- In `findings`, `blocker` and `next`: answer first, short words, fragments fine.
+- Code, commands, paths, numbers and error lines exactly as they are.
+- Never drop not, never, no or only. If a short form could be read two ways, write the full sentence.
+- Files, comments and commit messages you write stay in normal prose.
+
 ## Return
 
 Write your work where the brief says. Return ONLY this JSON, no prose:
