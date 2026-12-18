@@ -2,7 +2,7 @@
 
 Set up any research or engineering project so Claude Code can work in it as a planner with a team of cheaper subagents, then run sessions that way.
 
-![The office: a room per session (the advisor and three senior lanes) with their juniors at work, a letter flying from one session to another, the advisor's round table with its researcher and co-advisor, a permission request waiting at a senior's desk, the lounge with the boards, mailbox and coffee machine, and a library filling the incomplete top row](docs/office.png)
+![The office in motion: in one project's office a senior asks for permission and the user walks over and allows it, then steps out of the lounge door into the town, walks the road to another project's building flagged as waiting, goes in and answers its senior too](docs/office.gif)
 
 ## Install
 
