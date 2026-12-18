@@ -1,6 +1,6 @@
 # TICKETS — {{PROJECT_NAME}}
 
-Work top-down inside **Now**; move a ticket to **Done** with its commit. Ticket format: ID · title · scope · acceptance · routing (`CLAUDE.md` §4). IDs: `{{TICKET_PREFIX}}-001`, `{{TICKET_PREFIX}}-002`, …
+Work top-down inside **Now**; move a ticket to **Done** with its commit. Ticket format: ID · title · scope · acceptance · routing (`CLAUDE.md` §4) · `lane: <lane>` when sessions run in lanes (`/solo-team:senior`). IDs: `{{TICKET_PREFIX}}-001`, `{{TICKET_PREFIX}}-002`, …
 
 ## Now
 

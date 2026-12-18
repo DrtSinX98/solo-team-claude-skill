@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""solo-team office: a local view of a project's agents, and a way to talk to them.
+"""solo-team office: a local view of a project's sessions and agents, and a way to talk to them.
 
 Serves index.html and /state (JSON) on 127.0.0.1. State is rebuilt from
-.claude/office/events.jsonl (written by the plugin's hooks), the roster in
-.claude/agents/*.md, docs/TICKETS.md and docs/RESEARCH_MAP.md. Standard library only.
+.claude/office/events.jsonl (written by the plugin's hooks, for every session of the project,
+worktrees included), the roster in .claude/agents/*.md, docs/TICKETS.md, docs/RESEARCH_MAP.md,
+docs/research/neon/ and .claude/sessions/pending-messages.md. Standard library only.
 
-POST /say and /decide take the user's input from the page and leave it in
+POST /say (a message to a session) and /decide (Allow/Deny) take the user's input from the page and leave it in
 .claude/office/inbox/ and .claude/office/decisions/ for the hooks to deliver. They need the
 per-run token embedded in the page and a same-origin request, so no other website can use them.
 The server writes only inside .claude/office/.
@@ -24,7 +25,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONE_SHOW_S = 20          # a finished agent stays at its desk this long
-PLANNER_IDLE_S = 90       # planner counts as idle after this long without events
+PLANNER_IDLE_S = 90       # a session counts as idle after this long without events
+SESSION_GONE_S = 1800     # a session with no events this long leaves the building
+MAIL_SHOW_S = 60          # messages between sessions are animated for this long after they're sent
 STALE_S = 600             # a subagent with no events this long is gone (e.g. its session crashed)
 TAIL_LINES = 4000         # events read per refresh
 MAX_TEXT = 1000           # longest message the office accepts
@@ -61,7 +64,7 @@ def roster(root):
 
 
 def tickets(root):
-    """Ticket titles per section of docs/TICKETS.md: Now, Next, Blocked, Done (first 6 each)."""
+    """Ticket titles per section of docs/TICKETS.md: Now, Next, Blocked, Done (first 6 each), with their lane in brackets."""
     try:
         text = open(os.path.join(root, "docs", "TICKETS.md"), encoding="utf-8").read()
     except OSError:
@@ -77,8 +80,9 @@ def tickets(root):
             cur = None
         if cur and line.lstrip().startswith("- ") and len(out[cur]) < 6:
             t = re.search(r"\*\*(.+?)\*\*", line)
-            item = (t.group(1) if t else line.lstrip()[2:]).strip()
-            out[cur].append(re.sub(r"\s+", " ", item)[:90])
+            item = re.sub(r"\s+", " ", (t.group(1) if t else line.lstrip()[2:]).strip())[:80]
+            lane = re.search(r"lane:\s*`?([a-z0-9][a-z0-9-]*)", line)
+            out[cur].append(item + (f" ({lane.group(1)})" if lane else ""))
     return out
 
 
@@ -134,29 +138,92 @@ def action_text(e):
     verbs = {"Read": "Reading", "Edit": "Editing", "MultiEdit": "Editing", "Write": "Writing", "NotebookEdit": "Editing",
              "Bash": "Running", "Grep": "Searching", "Glob": "Finding", "WebSearch": "Web search:", "WebFetch": "Reading",
              "Agent": "Briefing", "Task": "Briefing", "Skill": "Loading skill", "TodoWrite": "Updating todos"}
+    if tool == "SendMessage":
+        return f"Messaging {e.get('to', '')}".strip()
     v = verbs.get(tool, tool)
     return (v + " " + det).strip() if det else v
+
+
+def shared_dir(root):
+    return os.path.join(root, ".claude", "sessions")
+
+
+def pending_mail(root):
+    """Messages waiting for sessions that weren't running: per lane, the entries not yet marked read."""
+    try:
+        text = open(os.path.join(shared_dir(root), "pending-messages.md"), encoding="utf-8").read()
+    except OSError:
+        return {}
+    out, lane, entry = {}, None, None
+    for line in text.splitlines():
+        h2 = re.match(r"^##\s+(\S+)", line)
+        h3 = re.match(r"^###\s+(.*)$", line)
+        if h2 and not line.startswith("###"):
+            lane, entry = h2.group(1).strip("`").lower()[:40], None
+        elif h3 and lane:
+            head = h3.group(1).strip()
+            entry = {"head": re.sub(r"\s*·\s*read\b.*$", "", head)[:80], "read": bool(re.search(r"·\s*read\b", head)), "text": ""}
+            out.setdefault(lane, []).append(entry)
+        elif entry is not None and len(entry["text"]) < 400:
+            entry["text"] = (entry["text"] + " " + line.strip()).strip()[:400]
+    return {k: [e for e in v if not e["read"]][:6] for k, v in out.items() if any(not e["read"] for e in v)}
+
+
+def neon(root):
+    """Neon hand-offs of the research advisor: a prompt waiting for the owner to run it, or a result waiting to be checked."""
+    d = os.path.join(root, "docs", "research", "neon")
+    try:
+        files = os.listdir(d)
+    except OSError:
+        return []
+    items = {}
+    for f in files:
+        m = re.match(r"^(.+)-(prompt|result|check)\.md$", f)
+        if m:
+            items.setdefault(m.group(1), set()).add(m.group(2))
+    out = []
+    for slug, kinds in sorted(items.items(), reverse=True):
+        stage = "checked" if "check" in kinds else "result" if "result" in kinds else "prompt"
+        out.append({"slug": slug[:60], "stage": stage})
+    return out[:6]
+
+
+def new_session(sid, ts):
+    return {"sid": sid, "name": "", "lane": "", "dir": "", "branch": "", "start": ts, "last": ts, "ended": None,
+            "state": "idle", "since": None, "action": "", "recent": [], "note": "", "runs": []}
 
 
 def build_state(root):
     now = time.time()
     events = read_events(root)
     agents = roster(root)
+    main_dir = os.path.basename(os.path.abspath(root))
+    sessions = {}                  # session id -> session
     runs = {}                      # agent_id -> run
-    pending = {}                   # agent type -> deque of task descriptions from Agent calls
-    planner = {"state": "idle", "since": None, "action": "", "recent": [], "note": ""}
-    last_main = 0
+    pending = {}                   # (session, agent type) -> deque of task descriptions from Agent calls
+    mail = []
     for e in events:
-        ev, aid = e.get("ev"), e.get("aid")
+        ev, aid, sid = e.get("ev"), e.get("aid"), e.get("sid", "")
         ts = e.get("ts", now)
+        if not sid:
+            continue
+        s = sessions.get(sid)
+        if s is None or (ev == "SessionStart" and s["ended"]):
+            s = sessions[sid] = new_session(sid, ts)
+        s["last"] = max(s["last"], ts)
+        for k in ("dir", "branch", "lane"):
+            if e.get(k):
+                s[k] = e[k]
         if ev == "PreToolUse" and not aid and e.get("tool") in ("Agent", "Task"):
-            pending.setdefault(e.get("spawn", "general-purpose"), deque()).append(e.get("task", ""))
+            pending.setdefault((sid, e.get("spawn", "general-purpose")), deque()).append(e.get("task", ""))
+        if ev == "PreToolUse" and e.get("tool") == "SendMessage" and e.get("to"):
+            mail.append({"id": f"{sid}-{ts}", "ts": ts, "sid": sid, "aid": aid or "", "to": e["to"], "about": e.get("detail", "")})
         if aid:
             r = runs.get(aid)
             if ev == "SubagentStart" or r is None:
                 typ = e.get("type", "agent")
-                q = pending.get(typ)
-                r = runs[aid] = {"id": aid, "type": typ, "start": ts, "end": None, "state": "working",
+                q = pending.get((sid, typ))
+                r = runs[aid] = {"id": aid, "sid": sid, "type": typ, "start": ts, "end": None, "state": "working",
                                  "task": q.popleft() if q else "", "recent": [], "result": None, "action": "Starting", "last": ts}
             r["last"] = ts
             if ev == "PreToolUse":
@@ -168,8 +235,6 @@ def build_state(root):
                 r["state"], r["action"] = "waiting", e.get("note", "Needs you")
             elif ev == "OfficeDecision":
                 r["state"], r["action"] = "working", "Allowed by you" if e.get("behavior") == "allow" else "Denied by you"
-            elif ev == "OfficeStop":
-                r["action"] = "Stopping (sent home)"
             elif ev == "SubagentStop":
                 r["end"] = ts
                 res = e.get("result") or {}
@@ -177,66 +242,91 @@ def build_state(root):
                 st = res.get("status", "done")
                 r["state"] = "blocked" if st == "blocked" else ("partial" if st == "partial" else "done")
                 r["action"] = {"blocked": "Blocked", "partial": "Partly done"}.get(st, "Done")
-        else:
-            if ev in ("SessionStart", "UserPromptSubmit", "PreToolUse"):
-                last_main = ts
-                planner["state"] = "working"
-                planner["since"] = planner["since"] or ts
-                if ev == "PreToolUse":
-                    a = action_text(e)
-                    planner["action"] = a
-                    planner["recent"] = (planner["recent"] + [a])[-5:]
-                elif ev == "UserPromptSubmit":
-                    planner["action"], planner["since"] = "Thinking", ts
-            elif ev == "Notification":
-                planner["state"], planner["note"] = "waiting", e.get("note", "Needs you")
-                planner["action"] = "Waiting for you"
-                last_main = ts
-            elif ev in ("Stop", "SessionEnd"):
-                planner["state"], planner["action"], planner["since"] = "idle", "Done for now", None
-                last_main = ts
-    if planner["state"] == "working" and now - last_main > PLANNER_IDLE_S:
-        planner["state"], planner["action"] = "idle", ""
-    live, history = [], []
+        elif ev in ("SessionStart", "UserPromptSubmit", "PreToolUse"):
+            s["state"] = "working"
+            s["since"] = s["since"] or ts
+            s["ended"] = None
+            if ev == "PreToolUse":
+                a = action_text(e)
+                s["action"] = a
+                s["recent"] = (s["recent"] + [a])[-5:]
+            elif ev == "UserPromptSubmit":
+                s["action"], s["since"] = "Thinking", ts
+        elif ev == "Notification":
+            s["state"], s["note"], s["action"] = "waiting", e.get("note", "Needs you"), "Waiting for you"
+        elif ev == "Stop":
+            s["state"], s["action"], s["since"] = "idle", "Done for now", None
+        elif ev == "SessionEnd":
+            s["state"], s["action"], s["since"], s["ended"] = "idle", "", None, ts
+    office = os.path.join(root, ".claude", "office")
+    asks = []
+    pdir = os.path.join(office, "pending")
+    for f in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
+        try:
+            asks.append(json.load(open(os.path.join(pdir, f), encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    for p in asks:                      # an open permission request means "waiting for you"
+        what = f"Asks to use {p.get('tool', '')} {p.get('detail', '')}".strip()
+        if p.get("aid") and p["aid"] in runs and runs[p["aid"]]["end"] is None:
+            r = runs[p["aid"]]
+            r["state"], r["action"], r["rid"] = "waiting", what, p["rid"]
+        elif not p.get("aid") and p.get("sid") in sessions:
+            s = sessions[p["sid"]]
+            s["state"], s["action"], s["rid"], s["last"] = "waiting", what, p["rid"], now
+    history = []
     for r in runs.values():
-        if r["end"] is None and now - r["last"] > STALE_S:
-            continue
-        if r["end"] is None or now - r["end"] < DONE_SHOW_S:
-            live.append(r)
+        live = r["end"] is None and now - r["last"] <= STALE_S or r["end"] is not None and now - r["end"] < DONE_SHOW_S
+        if live and r["sid"] in sessions:
+            sessions[r["sid"]]["runs"].append(r)
         if r["end"] is not None:
             history.append(r)
     history.sort(key=lambda r: r["end"], reverse=True)
     last_by_type = {}
     for r in history:
         last_by_type.setdefault(r["type"], r)
-    office = os.path.join(root, ".claude", "office")
-    pending = []
-    pdir = os.path.join(office, "pending")
-    for f in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
-        try:
-            pending.append(json.load(open(os.path.join(pdir, f), encoding="utf-8")))
-        except (OSError, ValueError):
-            pass
-    for p in pending:                      # an open permission request means "waiting for you"
-        if p.get("aid") and p["aid"] in runs and runs[p["aid"]]["end"] is None:
-            r = runs[p["aid"]]
-            r["state"], r["action"], r["rid"] = "waiting", f"Asks to use {p.get('tool', '')} {p.get('detail', '')}".strip(), p["rid"]
-        elif not p.get("aid"):
-            planner["state"], planner["action"], planner["rid"] = "waiting", f"Asks to use {p.get('tool', '')} {p.get('detail', '')}".strip(), p["rid"]
+    shown, used = [], set()
+    for s in sorted(sessions.values(), key=lambda s: s["start"]):
+        if s["ended"] and not s["runs"] or not s["ended"] and now - s["last"] > SESSION_GONE_S and not s["runs"]:
+            continue
+        if s["state"] == "working" and now - s["last"] > PLANNER_IDLE_S and not s.get("rid"):
+            s["state"], s["action"] = "idle", ""
+        base = s["lane"] or ("lead" if s["dir"] in ("", main_dir) else s["dir"])
+        name, n = base, 2
+        while name in used:
+            name, n = f"{base} {n}", n + 1
+        used.add(name)
+        s["name"], s["kind"] = name, "senior" if s["lane"] else "lead" if base == "lead" else "session"
+        s["runs"].sort(key=lambda r: r["start"])
+        shown.append(s)
+    names = {s["sid"]: s["name"] for s in shown}
+    recent_mail = []
+    for m in mail[-40:]:
+        if now - m["ts"] > MAIL_SHOW_S:
+            continue
+        m["from"] = names.get(m["sid"], "")
+        target = next((s for s in shown if s["name"] == m["to"] or s["lane"] == m["to"]), None)
+        if m["aid"] or not target or target["sid"] == m["sid"]:
+            continue                       # a subagent message, or one to a session not on screen
+        m["to_sid"] = target["sid"]
+        recent_mail.append(m)
     known = {a["name"] for a in agents}
-    for r in live:
-        if r["type"] not in known:            # an agent type outside the roster still gets a desk
-            agents.append({"name": r["type"], "model": "", "description": ""})
-            known.add(r["type"])
+    for s in shown:
+        for r in s["runs"]:
+            if r["type"] not in known:            # an agent type outside the roster still goes on the hire board
+                agents.append({"name": r["type"], "model": "", "description": ""})
+                known.add(r["type"])
     return {
-        "project": os.path.basename(os.path.abspath(root)),
+        "project": main_dir,
         "now": now,
-        "planner": planner,
+        "sessions": shown,
         "agents": agents,
-        "live": sorted(live, key=lambda r: r["start"]),
         "last": last_by_type,
         "tickets": tickets(root),
         "research": research(root),
+        "neon": neon(root),
+        "mail": recent_mail[-10:],
+        "pending_mail": pending_mail(root),
         "recording": os.path.isdir(office),
         "messages": messages(office),
         "events": len(events),
@@ -298,10 +388,10 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isdir(office):
             return self._send(409, b'{"ok":false,"error":"not recording"}', "application/json")
         if path == "/say":
-            to, kind, text = str(body.get("to", "")), str(body.get("kind", "say")), str(body.get("text", "")).strip()
-            if not ID_RE.match(to) or kind not in ("say", "stop") or (kind == "say" and not text):
+            to, text = str(body.get("to", "")), str(body.get("text", "")).strip()
+            if not ID_RE.match(to) or not to.startswith("s:") or not text:    # only sessions take messages
                 return self._send(400, b'{"ok":false}', "application/json")
-            msg = {"id": secrets.token_hex(6), "ts": round(time.time(), 3), "to": to, "kind": kind,
+            msg = {"id": secrets.token_hex(6), "ts": round(time.time(), 3), "to": to, "kind": "say",
                    "text": text[:MAX_TEXT], "label": str(body.get("label", ""))[:64]}
             inbox = os.path.join(office, "inbox")
             os.makedirs(inbox, exist_ok=True)

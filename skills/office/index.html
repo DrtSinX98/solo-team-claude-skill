@@ -14,33 +14,37 @@
 </head>
 <body>
 <canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk, T to send a message"></canvas>
-<input id="say" maxlength="1000" autocomplete="off" aria-label="Message to the agent: Enter sends, Esc cancels">
+<input id="say" maxlength="1000" autocomplete="off" aria-label="Message: Enter sends, Esc cancels">
 <script>
 "use strict";
 // ---------- constants ----------
-const T = 16, MW = 22, MH = 15;                 // tile size and map size in tiles
-const POLL_MS = 1000, STEP_MS = 140;
+const T = 16, VW = 22, VH = 15;                 // tile size; the view, in tiles
+const RW = 13, RH = 9, MAX_ROOMS = 8, SLOTS = 4; // a session's room: width (with its left wall), height; junior desks per room
+const LW = 26, MH = 18;                          // lobby width (minimum building width), building height
+const POLL_MS = 1000, STEP_MS = 140, MAIL_SPEED = 7;   // mail flies at tiles per second
 const TOKEN = "__OFFICE_TOKEN__";        // filled in by the server; guards /say and /decide
 const FONT = '"SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 const STATE_COL = { working: "#4fd1c5", waiting: "#f6ad55", done: "#68d391", partial: "#f6e05e", blocked: "#fc8181", idle: "#b4b9c6" };
 const SHIRTS = ["#5b7cfa", "#e5734f", "#3fae7a", "#b066d6", "#d8a23a", "#3aa6c9", "#d6587e", "#7d8b99", "#6aa84f", "#c7743a", "#4d6bd1", "#a3537a"];
 const HAIRS = ["#3b2a20", "#1f1f24", "#7a4b2a", "#c79a4a", "#5a3a5e", "#8a8f99"];
+const CARPETS = [["#6a4b6e", "#71517a"], ["#4b5e6e", "#51667a"], ["#5e6b4b", "#667551"], ["#6e5a4b", "#7a6351"], ["#4b6e66", "#517a70"], ["#6e4b55", "#7a515d"]];
 
 const cv = document.getElementById("c"), cx = cv.getContext("2d");
-const world = document.createElement("canvas"); world.width = MW * T; world.height = MH * T;
-const wx = world.getContext("2d");
-const bg = document.createElement("canvas"); bg.width = MW * T; bg.height = MH * T;
-const bx = bg.getContext("2d");
+const world = document.createElement("canvas"), wx = world.getContext("2d");
+const bg = document.createElement("canvas"), bx = bg.getContext("2d");
 
 let S = 3;                     // screen pixels per world pixel
+let MW = LW;                   // building width in tiles (grows with the rooms)
 let state = null, offline = false, mapKey = "";
-let map = [], desks = [], boards = [];
-const player = { x: 14, y: 13, px: 14 * T, py: 13 * T, dir: "up", moving: false, t0: 0, fx: 14, fy: 13, step: 0 };
+let map = [], rooms = [], desks = [], spots = [];
+const slots = {};              // session id -> [run id or null] x SLOTS: which junior sits at which desk
+const player = { x: 13, y: 15, px: 13 * T, py: 15 * T, dir: "up", moving: false, t0: 0, fx: 13, fy: 15, step: 0 };
+const cam = { x: 0, y: 0 };
 const keys = new Set();
 let dialog = null;             // { pages: [[lines]], page, chars, choices: [{label, act}], sel, mode }
 const sayBox = document.getElementById("say");
 let sayTarget = null;          // { to, label } while typing a message
-let tick = 0;
+const flights = [], seenMail = new Set();   // letters flying between rooms
 
 // ---------- small helpers ----------
 const hash = s => { let h = 7; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
@@ -54,6 +58,7 @@ function wrap(text, n) {
   if (line) out.push(line);
   return out.length ? out : [""];
 }
+function short(t, n) { n = n || 22; t = t || "no task"; return t.length > n ? t.slice(0, n - 1) + "…" : t; }
 
 // ---------- sprites (original pixel art, drawn from strings) ----------
 const BODY_FRONT = [
@@ -72,104 +77,152 @@ function drawSprite(g, rows, x, y, pal, flip, legShift) {
   for (let r = 0; r < rows.length; r++) {
     for (let c = 0; c < rows[r].length; c++) {
       let ch = rows[r][c];
-      if (ch === "." ) continue;
+      if (ch === ".") continue;
       if (ch === "g") ch = "s";
       const col = pal[ch]; if (!col) continue;
-      let dx = flip ? rows[r].length - 1 - c : c, dy = r;
+      let dx = flip ? rows[r].length - 1 - c : c;
       if (legShift && r >= 10) dx += (c < 6 ? -legShift : legShift);
-      g.fillStyle = col; g.fillRect(x + dx, y + dy, 1, 1);
+      g.fillStyle = col; g.fillRect(x + dx, y + r, 1, 1);
     }
   }
 }
-function palette(name, isPlayer) {
+function palette(name, kind) {
   const h = hash(name);
-  return { h: isPlayer ? "#2b2b33" : HAIRS[h % HAIRS.length], s: "#f1c9a5", e: "#2a2230",
-           c: isPlayer ? "#e0603a" : SHIRTS[h % SHIRTS.length], p: "#3c4257", b: "#22242c", r: "#2f8f8a" };
+  if (kind === "player") return { h: "#2b2b33", s: "#f1c9a5", e: "#2a2230", c: "#e0603a", p: "#3c4257", b: "#22242c", r: "#2f8f8a" };
+  if (kind === "senior") return { h: HAIRS[h % HAIRS.length], s: "#f1c9a5", e: "#2a2230", c: "#2f3442", p: "#3c4257", b: "#22242c", t: SHIRTS[h % SHIRTS.length] };
+  return { h: HAIRS[h % HAIRS.length], s: "#f1c9a5", e: "#2a2230", c: SHIRTS[h % SHIRTS.length], p: "#3c4257", b: "#22242c" };
 }
 
-// ---------- map ----------
+// ---------- the building: a room per session above a shared lobby ----------
 function buildMap() {
-  const nAgents = state ? state.agents.length : 0, research = !!(state && state.research);
+  const ss = state ? state.sessions.slice(0, MAX_ROOMS) : [];
+  rooms = ss.map((s, i) => ({ sid: s.sid, x0: i * RW, carpet: CARPETS[hash(s.name || s.sid) % CARPETS.length] }));
+  MW = Math.max(LW, rooms.length * RW + 1);
+  const roomEnd = rooms.length * RW;
   map = Array.from({ length: MH }, (_, y) => Array.from({ length: MW }, (_, x) => {
-    if (y <= 1 || x === 0 || x === MW - 1 || y === MH - 1) return "W";
+    if (y < RH) {
+      if (y === RH - 1) return "W";
+      if (x > roomEnd || !rooms.length) return "X";
+      if (y <= 1 || x % RW === 0) return "W";
+      return "C";
+    }
+    if (y === MH - 1 || x === 0 || x === MW - 1) return "W";
     return "F";
   }));
-  map[MH - 1][14] = "D";                                     // entrance
-  for (let y = 2; y <= 7; y++) map[y][7] = "W";              // planner room walls
-  for (let x = 1; x <= 7; x++) map[7][x] = "W";
-  map[7][3] = "F"; map[7][4] = "F";                          // planner room door
-  for (let x = 1; x <= 6; x++) for (let y = 2; y <= 6; y++) map[y][x] = "C";  // carpet
-  desks = [{ name: "planner", planner: true, sx: 3, sy: 3, dx: 3, dy: 4 }];
-  map[3][3] = "S"; map[4][3] = "K";
-  const cols = [10, 13, 16, 19], rows = [4, 8, 12];
-  let i = 0;
-  for (const dy of rows) for (const dxx of cols) {
-    if (i >= Math.min(nAgents, 12)) break;
-    const a = state.agents[i++];
-    desks.push({ name: a.name, sx: dxx, sy: dy - 1, dx: dxx, dy });
-    map[dy - 1][dxx] = "S"; map[dy][dxx] = "K";
+  desks = []; spots = [];
+  for (const r of rooms) {
+    const X = r.x0;
+    map[RH - 1][X + 6] = "O";                                   // the room's door
+    desks.push({ kind: "senior", sid: r.sid, sx: X + 6, sy: 2, dx: X + 6, dy: 3 });
+    for (let i = 0; i < SLOTS; i++) desks.push({ kind: "junior", sid: r.sid, slot: i, sx: X + 2 + i * 3, sy: 5, dx: X + 2 + i * 3, dy: 6 });
+    map[2][X + 1] = "P"; map[2][X + RW - 1] = "P";
   }
-  boards = [{ kind: "tickets", x: 9, w: 4 }];
-  if (research) boards.push({ kind: "research", x: 15, w: 4 });
-  for (const b of boards) for (let x = b.x; x < b.x + b.w; x++) map[1][x] = b.kind === "tickets" ? "B" : "R";
-  for (const [x, y] of [[8, 2], [20, 2], [1, 13], [20, 13], [6, 2]]) if (map[y][x] === "F" || map[y][x] === "C") map[y][x] = "P";
-  map[13][8] = "Q";                                          // water cooler
+  for (const d of desks) { map[d.sy][d.sx] = "S"; map[d.dy][d.dx] = "K"; }
+  spots = [{ kind: "tickets", x: 2, w: 4 }, { kind: "hire", x: 15, w: 4 }];
+  if (state && state.research) spots.push({ kind: "research", x: 7, w: 4 });
+  for (const b of spots) for (let x = b.x; x < b.x + b.w; x++) map[11][x] = "B";
+  map[11][20] = "M";                                            // mailbox
+  map[12][23] = "N";                                            // Neon hand-off tray: Neon runs outside, this only shows the files
+  map[12][24] = "V";                                            // the Neon creature that minds the tray
+  map[15][2] = "Q";                                             // water cooler
+  for (const [x, y] of [[1, 10], [MW - 2, 10], [1, MH - 2], [MW - 2, MH - 2]]) map[y][x] = "P";
+  map[MH - 1][13] = "D";                                        // the way out
+  bg.width = MW * T; bg.height = MH * T; world.width = MW * T; world.height = MH * T;
   drawStatic();
 }
-const solid = (x, y) => x < 0 || y < 0 || x >= MW || y >= MH || "WSKPQBRD".includes(map[y][x]) && !(map[y][x] === "D");
+const solid = (x, y) => x < 0 || y < 0 || x >= MW || y >= MH || "WXSKPQBMNVD".includes(map[y][x]);
+const roomOf = sid => rooms.find(r => r.sid === sid);
+const sessionOf = sid => state && state.sessions.find(s => s.sid === sid);
 
 function drawStatic() {
   const g = bx;
+  g.fillStyle = "#1b1d24"; g.fillRect(0, 0, bg.width, bg.height);
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
     const t = map[y][x], X = x * T, Y = y * T;
-    if (t === "W" || t === "B" || t === "R") {
-      g.fillStyle = y <= 1 ? "#cfc6b8" : "#8b8478"; g.fillRect(X, Y, T, T);
+    if (t === "X") continue;
+    if (t === "W") {
+      const top = y <= 1 || (y === RH - 1) || y === MH - 1;
+      g.fillStyle = y <= 1 ? "#cfc6b8" : top ? "#a89f91" : "#8b8478"; g.fillRect(X, Y, T, T);
       if (y === 1) { g.fillStyle = "#a89f91"; g.fillRect(X, Y + 12, T, 4); }
       if (y === 0) { g.fillStyle = "#e6ded1"; g.fillRect(X, Y + 2, T, 3); }
-    } else if (t === "C") {
-      g.fillStyle = (x + y) % 2 ? "#6a4b6e" : "#71517a"; g.fillRect(X, Y, T, T);
-    } else {
-      g.fillStyle = (x + y) % 2 ? "#e8dcc4" : "#e1d4ba"; g.fillRect(X, Y, T, T);
-      g.fillStyle = "#d6c8ab"; g.fillRect(X, Y + T - 1, T, 1);
+      continue;
     }
+    const r = y < RH ? rooms.find(r => x > r.x0 && x < r.x0 + RW) : null;
+    if (r && t !== "O") { g.fillStyle = r.carpet[(x + y) % 2]; g.fillRect(X, Y, T, T); }
+    else { g.fillStyle = (x + y) % 2 ? "#e8dcc4" : "#e1d4ba"; g.fillRect(X, Y, T, T); g.fillStyle = "#d6c8ab"; g.fillRect(X, Y + T - 1, T, 1); }
+    if (t === "O") { g.fillStyle = "#b39a7a"; g.fillRect(X, Y + T - 3, T, 3); }
     if (t === "D") { g.fillStyle = "#6b4e33"; g.fillRect(X + 1, Y, T - 2, T); g.fillStyle = "#c79a4a"; g.fillRect(X + 11, Y + 7, 2, 2); }
     if (t === "P") {   // plant
       g.fillStyle = "#8a5a3a"; g.fillRect(X + 5, Y + 10, 6, 5);
       g.fillStyle = "#3f8f4f"; g.fillRect(X + 3, Y + 3, 10, 8); g.fillStyle = "#5fb36a"; g.fillRect(X + 5, Y + 1, 6, 6);
     }
+    if (t === "N") {   // a small table for the Neon hand-off trays
+      g.fillStyle = "#6b4530"; g.fillRect(X + 1, Y + 9, 2, 7); g.fillRect(X + T - 3, Y + 9, 2, 7);
+      g.fillStyle = "#8a5a3a"; g.fillRect(X - 2, Y + 4, T + 4, 6); g.fillStyle = "#a8714a"; g.fillRect(X - 2, Y + 4, T + 4, 2);
+      g.fillStyle = "#3c4257"; g.fillRect(X - 1, Y + 1, 7, 4); g.fillRect(X + 10, Y + 1, 7, 4);
+    }
     if (t === "Q") {   // water cooler
       g.fillStyle = "#cfd8e3"; g.fillRect(X + 4, Y + 6, 8, 9); g.fillStyle = "#7fb8e6"; g.fillRect(X + 5, Y, 6, 7);
     }
   }
-  for (const b of boards) {          // cork boards on the top wall
-    const X = b.x * T, Y = 0;
-    g.fillStyle = "#6b4e33"; g.fillRect(X + 2, Y + 3, b.w * T - 4, 24);
-    g.fillStyle = b.kind === "tickets" ? "#c49a6c" : "#9fb5a0"; g.fillRect(X + 4, Y + 5, b.w * T - 8, 20);
+  for (const b of spots) {          // boards on legs in the lobby
+    const X = b.x * T, Y = 11 * T;
+    g.fillStyle = "#6b4530"; g.fillRect(X + 6, Y + 8, 3, 8); g.fillRect(X + b.w * T - 9, Y + 8, 3, 8);
+    g.fillStyle = "#6b4e33"; g.fillRect(X + 2, Y - 10, b.w * T - 4, 20);
+    g.fillStyle = { tickets: "#c49a6c", research: "#9fb5a0", hire: "#a9b4c9" }[b.kind]; g.fillRect(X + 4, Y - 8, b.w * T - 8, 16);
   }
+  { const X = 20 * T, Y = 11 * T;   // mailbox
+    g.fillStyle = "#4a4f63"; g.fillRect(X + 7, Y + 8, 2, 8);
+    g.fillStyle = "#3d6fb8"; g.fillRect(X + 2, Y - 2, 12, 10); g.fillStyle = "#2c5490"; g.fillRect(X + 2, Y + 6, 12, 2);
+    g.fillStyle = "#1d2130"; g.fillRect(X + 5, Y + 1, 6, 2); }
   for (const d of desks) drawChair(g, d.sx, d.sy);
 }
 function drawChair(g, x, y) { const X = x * T, Y = y * T; g.fillStyle = "#3c4257"; g.fillRect(X + 4, Y + 4, 8, 8); g.fillStyle = "#545b74"; g.fillRect(X + 3, Y + 2, 10, 4); }
 function drawDesk(g, d, screen) {
-  const X = d.dx * T, Y = d.dy * T;
-  g.fillStyle = "#8a5a3a"; g.fillRect(X - 3, Y + 1, T + 6, 11);
-  g.fillStyle = "#a8714a"; g.fillRect(X - 3, Y + 1, T + 6, 3);
-  g.fillStyle = "#6b4530"; g.fillRect(X - 2, Y + 12, 2, 4); g.fillRect(X + T, Y + 12, 2, 4);
+  const X = d.dx * T, Y = d.dy * T, wide = d.kind === "senior" ? 6 : 0;
+  g.fillStyle = "#8a5a3a"; g.fillRect(X - 3 - wide, Y + 1, T + 6 + wide * 2, 11);
+  g.fillStyle = "#a8714a"; g.fillRect(X - 3 - wide, Y + 1, T + 6 + wide * 2, 3);
+  g.fillStyle = "#6b4530"; g.fillRect(X - 2 - wide, Y + 12, 2, 4); g.fillRect(X + T + wide, Y + 12, 2, 4);
   // laptop on the right of the desk, seen from behind; its glow shows the state
   g.fillStyle = "#2a2d38"; g.fillRect(X + 10, Y - 4, 9, 7);
   g.fillStyle = screen; g.fillRect(X + 10, Y - 5, 9, 1); g.fillRect(X + 11, Y + 3, 7, 1);
   g.fillStyle = "#c8ccd6"; g.fillRect(X + 13, Y - 2, 3, 2);
+  if (d.kind === "senior") { g.fillStyle = "#e8e2d0"; g.fillRect(X - 7, Y + 2, 6, 4); g.fillStyle = "#9aa3b5"; g.fillRect(X - 6, Y + 3, 4, 1); }
 }
 
 // ---------- state helpers ----------
-function runsFor(name) { return state ? state.live.filter(r => r.type === name) : []; }
+function syncSlots() {
+  if (!state) return;
+  for (const s of state.sessions) {
+    const cur = slots[s.sid] || (slots[s.sid] = Array(SLOTS).fill(null)), ids = new Set(s.runs.map(r => r.id));
+    for (let i = 0; i < SLOTS; i++) if (cur[i] && !ids.has(cur[i])) cur[i] = null;
+    for (const r of s.runs) if (!cur.includes(r.id)) { const i = cur.indexOf(null); if (i >= 0) cur[i] = r.id; }
+  }
+}
+function runAt(d) { const s = sessionOf(d.sid), id = slots[d.sid] && slots[d.sid][d.slot]; return s && id ? s.runs.find(r => r.id === id) : null; }
+function overflow(sid) { const s = sessionOf(sid); return s ? Math.max(0, s.runs.length - SLOTS) : 0; }
+function neonCounts() { const items = (state && state.neon) || []; return { run: items.filter(i => i.stage === "prompt").length, check: items.filter(i => i.stage === "result").length }; }
+function asksOf(s) {             // permission requests in a session: its own and its juniors' (they reach you through the senior)
+  const what = a => String(a || "").replace(/^Asks to use /, "");
+  const out = s.rid ? [{ rid: s.rid, who: s.name, what: what(s.action) }] : [];
+  for (const r of s.runs) if (r.rid && !r.end) out.push({ rid: r.rid, who: `${r.type} (${s.name})`, what: what(r.action), type: r.type });
+  return out;
+}
 function deskState(d) {
   if (!state) return { state: "idle" };
-  if (d.planner) return state.planner;
-  const rs = runsFor(d.name);
-  if (!rs.length) return { state: "idle" };
-  const rank = { waiting: 0, working: 1, blocked: 2, partial: 3, done: 4 };
-  return rs.slice().sort((a, b) => rank[a.state] - rank[b.state])[0];
+  if (d.kind === "senior") {
+    const s = sessionOf(d.sid); if (!s) return { state: "idle" };
+    const asks = asksOf(s), stuck = s.runs.find(r => r.state === "waiting" && !r.end);
+    if (s.state !== "waiting" && (asks.length || stuck)) return { ...s, state: "waiting", action: asks.length ? `${asks[0].type || s.name} asks: ${asks[0].what}` : `${stuck.type}: ${stuck.action}` };
+    return s;
+  }
+  return runAt(d) || { state: "idle" };
 }
+function deskLabel(d) {
+  if (d.kind === "senior") { const s = sessionOf(d.sid); return s ? s.name : ""; }
+  const r = runAt(d); return r ? r.type : "";
+}
+function pendingCount() { const p = (state && state.pending_mail) || {}; return Object.values(p).reduce((n, v) => n + v.length, 0); }
 
 // ---------- input ----------
 const DIRS = { ArrowUp: "up", w: "up", W: "up", ArrowDown: "down", s: "down", S: "down", ArrowLeft: "left", a: "left", A: "left", ArrowRight: "right", d: "right", D: "right" };
@@ -208,6 +261,7 @@ function updatePlayer(now) {
   player.fx = player.x; player.fy = player.y; player.x = nx; player.y = ny;
   player.moving = true; player.t0 = now; player.step++;
 }
+function placePlayer(x, y) { player.x = player.fx = x; player.y = player.fy = y; player.px = x * T; player.py = y * T; player.moving = false; }
 
 // ---------- dialogue ----------
 function openDialog(pages, choices) {
@@ -225,7 +279,7 @@ function advanceDialog() {
 function say(lines) { openDialog([lines]); }
 function ask(question, choices) { openDialog([question], choices); dialog.chars = 1e9; dialog.mode = "choose"; }
 
-// ---------- talking back: messages, stop, approvals, assignments ----------
+// ---------- talking back, always to a session: messages, approvals, tickets ----------
 async function post(path, body) {
   try {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Office-Token": TOKEN }, body: JSON.stringify(body) });
@@ -235,9 +289,9 @@ async function post(path, body) {
 function failText(res) {
   return { 403: "The office refused it (token check). Reload the page.", 409: "This project isn't recording (no .claude/office/).", 410: "Too late: that request was already answered in the terminal." }[res.code] || "Couldn't reach the office server.";
 }
-function startTalk(to, label) {
-  sayTarget = { to, label };
-  openDialog([[`To ${label}:`, "Type below. Enter sends, Esc cancels.", "", "It arrives at the agent's next step."]]);
+function startTalk(to, label, prefix) {
+  sayTarget = { to, label, prefix: prefix || "" };
+  openDialog([[`To ${label}:`, ...(prefix ? wrap(prefix, W).slice(0, 2) : []), "Type below. Enter sends, Esc cancels.", "It arrives at its next step."]]);
   dialog.chars = 1e9;
   placeSayBox(); sayBox.value = ""; sayBox.style.display = "block"; sayBox.focus();
 }
@@ -253,107 +307,90 @@ sayBox.addEventListener("keydown", async e => {
   const text = sayBox.value.trim(), t = sayTarget;
   sayBox.style.display = "none"; sayBox.blur(); sayTarget = null;
   if (!text || !t) { dialog = null; return; }
-  const res = await post("/say", { to: t.to, kind: "say", text, label: t.label });
+  const res = await post("/say", { to: t.to, kind: "say", text: t.prefix + text, label: t.label });
   say(res.ok ? ["Sent.", `${t.label} gets it at its next step.`, "You'll see ✓ delivered at the top."] : [failText(res)]);
 });
 async function decide(rid, behavior, label) {
   const res = await post("/decide", { rid, behavior });
   say(res.ok ? [behavior === "allow" ? `Allowed. ${label} carries on.` : `Denied. ${label} is told you said no.`] : [failText(res)]);
 }
-function confirmStop(to, label) {
-  ask([`Send ${label} home?`, "It stops at its next step and reports back", "as blocked."], [
-    { label: "Yes, send it home", act: async () => { const res = await post("/say", { to, kind: "stop", text: "", label }); say(res.ok ? [`${label} will stop at its next step.`] : [failText(res)]); } },
-    { label: "No", act: () => {} }]);
-}
+const CLOSE = { label: "Close", act: () => {} };
 function choicesFor(d) {
   if (!state) return null;
-  const close = { label: "Close", act: () => {} };
-  if (d.planner) {
-    const p = state.planner, c = [];
-    if (p.rid) c.push({ label: "Allow", act: () => decide(p.rid, "allow", "The planner") }, { label: "Deny", act: () => decide(p.rid, "deny", "The planner") });
-    c.push({ label: "Talk to the planner", act: () => startTalk("planner", "planner") }, close);
+  if (d.kind === "senior") {
+    const s = sessionOf(d.sid); if (!s) return null;
+    const c = [], asks = asksOf(s), many = asks.length > 1;
+    for (const a of asks) {
+      const tag = a.type ? ` ${a.type}` : many ? ` ${s.name}` : "";
+      c.push({ label: `Allow${tag}: ${short(a.what, 26)}`, act: () => decide(a.rid, "allow", a.who) }, { label: `Deny${tag}`, act: () => decide(a.rid, "deny", a.who) });
+    }
+    c.push({ label: `Talk to ${s.name}`, act: () => startTalk("s:" + s.sid, s.name) });
+    if (state.tickets) c.push({ label: "Give it a ticket", act: () => assignChoices(s) });
+    c.push(CLOSE);
     return c;
   }
-  const rs = runsFor(d.name).filter(r => !r.end).sort((a, b) => (b.last || 0) - (a.last || 0));
-  if (!rs.length) return null;
-  const c = [], many = rs.length > 1;
-  for (const r of rs.filter(x => x.rid)) {
-    const who = many ? `${d.name} (${short(r.task)})` : d.name;
-    c.push({ label: many ? `Allow: ${short(r.task)}` : "Allow", act: () => decide(r.rid, "allow", who) },
-           { label: many ? `Deny: ${short(r.task)}` : "Deny", act: () => decide(r.rid, "deny", who) });
-  }
-  for (const r of rs) {
-    const who = many ? `${d.name} (${short(r.task)})` : d.name;
-    c.push({ label: many ? `Talk: ${short(r.task)}` : `Talk to ${d.name}`, act: () => startTalk(r.id, who) });
-  }
-  for (const r of rs) {
-    const who = many ? `${d.name} (${short(r.task)})` : d.name;
-    c.push({ label: many ? `Send home: ${short(r.task)}` : "Send home", act: () => confirmStop(r.id, who) });
-  }
-  c.push(close);
-  return c;
+  return null;                     // juniors take their work from their senior: you watch them, you talk to the senior
 }
-function short(t) { t = t || "no task"; return t.length > 22 ? t.slice(0, 21) + "…" : t; }
-function facingDesk() {
-  const [dx, dy] = DV[player.dir], tx = player.x + dx, ty = player.y + dy;
-  return desks.find(d => (d.dx === tx && d.dy === ty) || (d.sx === tx && d.sy === ty));
-}
+function facing() { const [dx, dy] = DV[player.dir]; return [player.x + dx, player.y + dy]; }
+function facingDesk() { const [tx, ty] = facing(); return desks.find(d => (d.dx === tx && d.dy === ty) || (d.sx === tx && d.sy === ty)); }
 function quickTalk() {
   const d = facingDesk();
   if (!d) return;
-  if (d.planner) return startTalk("planner", "planner");
-  const rs = runsFor(d.name).filter(x => !x.end);
-  if (rs.length > 1) { ask([`${rs.length} ${d.name}s are working. Which one?`], [...rs.map(r => ({ label: short(r.task), act: () => startTalk(r.id, `${d.name} (${short(r.task)})`) })), { label: "Never mind", act: () => {} }]); return; }
-  if (rs.length) startTalk(rs[0].id, d.name); else say([`${d.name} isn't working right now.`, "Ask the planner to start one: talk to it,", "or assign a ticket at the board."]);
+  if (d.kind === "senior") { const s = sessionOf(d.sid); return s && startTalk("s:" + s.sid, s.name); }
+  const r = runAt(d), s = sessionOf(d.sid);    // at a junior's desk, T writes to its senior
+  if (s) startTalk("s:" + s.sid, s.name, r && !r.end ? `About the ${r.type} working on "${short(r.task, 60)}": ` : "");
 }
-function assignChoices() {
+function assignChoices(target) {
   const t = (state && state.tickets) || {}, items = [...(t.Now || []), ...(t.Next || [])].slice(0, 6);
   if (!items.length) return say(["No tickets to assign."]);
-  ask(["Which ticket should the planner start?"], [
-    ...items.map(i => ({ label: i.slice(0, W - 4), act: async () => {
-      const res = await post("/say", { to: "planner", kind: "say", label: "planner", text: `Please start ticket ${i}: plan it, brief the right agent, and report back.` });
-      say(res.ok ? ["Assigned. The planner gets it at its next step,", "or with your next prompt if it's idle."] : [failText(res)]);
-    } })), { label: "Never mind", act: () => {} }]);
+  ask([target ? `Which ticket for ${target.name}?` : "Which ticket?"], [
+    ...items.map(i => ({ label: i.slice(0, W - 4), act: () => target ? sendTicket(i, target) : pickSession(i) })), { label: "Never mind", act: () => {} }]);
+}
+function pickSession(ticket) {
+  const lane = (ticket.match(/\(([a-z0-9-]+)\)$/) || [])[1];
+  const ss = ((state && state.sessions) || []).slice().sort((a, b) => (b.lane === lane) - (a.lane === lane));   // the ticket's lane first
+  if (!ss.length) return say(["Nobody is in. Start a session first."]);
+  if (ss.length === 1) return sendTicket(ticket, ss[0]);
+  ask(["Who should take it?"], [...ss.slice(0, 6).map(s => ({ label: s.name, act: () => sendTicket(ticket, s) })), { label: "Never mind", act: () => {} }]);
+}
+async function sendTicket(ticket, s) {
+  const res = await post("/say", { to: "s:" + s.sid, kind: "say", label: s.name, text: `Please start ticket ${ticket}: plan it, brief the right agent, and report back.` });
+  say(res.ok ? [`Assigned to ${s.name}. It gets it at its next step,`, "or with your next prompt if it's idle."] : [failText(res)]);
 }
 function interact() {
-  const [dx, dy] = DV[player.dir], tx = player.x + dx, ty = player.y + dy;
-  const d = desks.find(d => (d.dx === tx && d.dy === ty) || (d.sx === tx && d.sy === ty));
-  if (d) return openDialog(agentPages(d), choicesFor(d));
+  const [tx, ty] = facing(), d = facingDesk();
+  if (d) return openDialog(deskPages(d), choicesFor(d));
   const t = map[ty] && map[ty][tx];
-  if (t === "B" || (ty === 1 && boards.some(b => tx >= b.x && tx < b.x + b.w && b.kind === "tickets")))
-    return openDialog(ticketPages(), state && state.tickets ? [{ label: "Assign a ticket to the planner", act: assignChoices }, { label: "Close", act: () => {} }] : null);
-  if (t === "R") return openDialog(researchPages());
+  const b = t === "B" && spots.find(b => tx >= b.x && tx < b.x + b.w);
+  if (b && b.kind === "tickets") return openDialog(ticketPages(), state && state.tickets ? [{ label: "Assign a ticket", act: () => assignChoices(null) }, CLOSE] : null);
+  if (b && b.kind === "research") return openDialog(researchPages());
+  if (b && b.kind === "hire") return openDialog(hirePages());
+  if (t === "M") return openDialog(mailPages());
+  if (t === "N" || t === "V") return openDialog(neonPages());
   if (t === "Q") return openDialog([["The water cooler hums.", "Nobody here has time for small talk."]]);
   if (t === "P") return openDialog([["A very patient plant."]]);
   if (t === "D") return openDialog([["The door out. The agents keep working", "whether you watch or not."]]);
 }
 const W = 46;   // characters per dialogue line
-function agentPages(d) {
+function deskPages(d) {
   if (!state) return [["Connecting to the office…"]];
-  if (d.planner) {
-    const p = state.planner, pages = [];
-    pages.push([`PLANNER · main session`, ...wrap(stateLine(p), W)]);
-    if (p.note) pages.push(["It needs you:", ...wrap(p.note, W)]);
-    if (p.recent && p.recent.length) pages.push(["Recent:", ...p.recent.slice().reverse().map(a => "· " + a.slice(0, W - 2))]);
+  if (d.kind === "senior") {
+    const s = sessionOf(d.sid); if (!s) return [["An empty chair."]];
+    const pages = [[`${s.name.toUpperCase()} · ${s.kind === "senior" ? "senior, lane " + s.lane : s.kind === "lead" ? "lead session" : "session"}`,
+                    ...(s.branch ? [`branch ${s.branch}`] : []), ...wrap(stateLine(s), W)]];
+    if (s.note) pages.push(["It needs you:", ...wrap(s.note, W)]);
+    if (s.recent && s.recent.length) pages.push(["Recent:", ...s.recent.slice().reverse().map(a => "· " + a.slice(0, W - 2))]);
+    if (s.runs.length) pages.push([`Juniors (${s.runs.length}):`, ...s.runs.slice(0, 4).map(r => `· ${r.type}: ${short(r.task, W - r.type.length - 6)}`)]);
     return pages;
   }
-  const a = state.agents.find(x => x.name === d.name) || { name: d.name }, rs = runsFor(d.name), last = state.last[d.name];
-  const desc = wrap((a.description || "").split(/\.\s/)[0], W), cut = desc.length > 2;
-  const head = [`${d.name.toUpperCase()}${a.model ? " · " + a.model : ""}`, ...desc.slice(0, 2).map((l, i) => cut && i === 1 ? l.slice(0, W - 1) + "…" : l)];
-  const pages = [head];
-  if (!rs.length) {
-    pages[0].push("Nobody at this desk right now.");
-    if (last) pages.push(...resultPages(last, "Last run"));
-    return pages;
-  }
-  if (rs.length > 1) pages[0].push(`${rs.length} of them are working right now.`);
-  for (const r of rs) {
-    const p = [...wrap(stateLine(r), W)];
-    if (r.task) p.push(...wrap("Task: " + r.task, W).slice(0, 3));
-    pages.push(p);
-    if (r.recent.length) pages.push(["Recent:", ...r.recent.slice().reverse().map(x => "· " + x.slice(0, W - 2))]);
-    if (r.result) pages.push(...resultPages(r, "Result"));
-  }
+  const r = runAt(d), s = sessionOf(d.sid);
+  if (!r) return [["An empty desk.", `${s ? s.name : "The senior"} hires here when it needs help.`]];
+  const a = state.agents.find(x => x.name === r.type) || {};
+  const pages = [[`${r.type.toUpperCase()}${a.model ? " · " + a.model : ""} · for ${s ? s.name : "?"}`, ...wrap(stateLine(r), W)]];
+  if (r.task) pages[0].push(...wrap("Task: " + r.task, W).slice(0, 2));
+  pages[0].push(r.rid ? `Answer its request at ${s ? s.name : "its senior"}'s desk.` : `It works for ${s ? s.name : "its senior"}: talk to them (T).`);
+  if (r.recent.length) pages.push(["Recent:", ...r.recent.slice().reverse().map(x => "· " + x.slice(0, W - 2))]);
+  if (r.result) pages.push(...resultPages(r, "Result"));
   return pages;
 }
 function stateLine(r) {
@@ -379,8 +416,7 @@ function ticketPages() {
   const pages = [];
   for (const sec of ["Now", "Next", "Blocked", "Done"]) {
     const items = t[sec] || [];
-    if (!items.length) continue;
-    pages.push([`${sec.toUpperCase()} (${items.length})`, ...items.slice(0, 4).map(i => "· " + i.slice(0, W - 2))]);
+    if (items.length) pages.push([`${sec.toUpperCase()} (${items.length})`, ...items.slice(0, 4).map(i => "· " + i.slice(0, W - 2))]);
   }
   return pages.length ? pages : [["No tickets on the board."]];
 }
@@ -392,33 +428,98 @@ function researchPages() {
   if (r.questions.length) pages.push(["Open questions", ...r.questions.map(q => "· " + q.slice(0, W - 2))]);
   return pages.length ? pages : [["The research map is still blank."]];
 }
+function hirePages() {
+  const as = (state && state.agents) || [];
+  if (!as.length) return [["WHO WE CAN HIRE", "No agents in .claude/agents/ yet."]];
+  const pages = [];
+  for (let i = 0; i < as.length; i += 4) pages.push([i ? "WHO WE CAN HIRE (more)" : "WHO WE CAN HIRE", ...as.slice(i, i + 4).map(a => {
+    const last = state.last[a.name], tail = last ? ` · last ${(last.result && last.result.status) || last.state}` : "";
+    return `· ${a.name}${a.model ? " (" + a.model + ")" : ""}${tail}`.slice(0, W);
+  })]);
+  return pages;
+}
+function mailPages() {
+  const p = (state && state.pending_mail) || {}, lanes = Object.keys(p);
+  if (!lanes.length) return [["MAILBOX · empty", "Messages for sessions that weren't running", "wait here until the session starts and", "reads them (.claude/sessions/", "pending-messages.md)."]];
+  const pages = [];
+  for (const l of lanes) {
+    pages.push([`FOR ${l.toUpperCase()} (${p[l].length} unread)`, ...p[l].slice(0, 4).map(e => "· " + e.head.slice(0, W - 2))]);
+    for (const e of p[l].slice(0, 3)) if (e.text) pages.push([e.head.slice(0, W), ...wrap(e.text, W).slice(0, 4)]);
+  }
+  return pages;
+}
+function neonPages() {
+  const items = (state && state.neon) || [];
+  if (!items.length) return [["NEON HAND-OFFS · empty", "Neon runs outside, with you. The research", "advisor leaves a prompt here when a question", "needs a wide sweep; its answer comes back", "here to be fact-checked."]];
+  const what = { prompt: "prompt ready: run it in Neon, save the answer as …-result.md", result: "result back: waiting for the advisor's fact-check", checked: "checked by the advisor" };
+  return [["NEON HAND-OFFS · docs/research/neon/", ...items.slice(0, 4).map(i => `· ${short(i.slug, 20)}: ${what[i.stage].split(":")[0]}`)],
+          ...items.filter(i => i.stage !== "checked").slice(0, 3).map(i => [i.slug.slice(0, W), ...wrap(what[i.stage], W)])];
+}
+
+// ---------- mail between sessions ----------
+function trackMail() {
+  for (const m of (state && state.mail) || []) {
+    if (seenMail.has(m.id)) continue;
+    seenMail.add(m.id);
+    const a = roomOf(m.sid), b = roomOf(m.to_sid);
+    if (!a || !b || state.now - m.ts > 15) continue;
+    const pts = [[a.x0 + 6, 4], [a.x0 + 6, RH - 1], [a.x0 + 6, RH + 0.5], [b.x0 + 6, RH + 0.5], [b.x0 + 6, RH - 1], [b.x0 + 6, 4]];
+    let len = 0; for (let i = 1; i < pts.length; i++) len += Math.abs(pts[i][0] - pts[i - 1][0]) + Math.abs(pts[i][1] - pts[i - 1][1]);
+    flights.push({ pts, len, t0: performance.now(), to: m.to_sid, from: m.from, about: m.about });
+  }
+}
+function flightPos(f, now) {
+  let d = (now - f.t0) / 1000 * MAIL_SPEED;
+  if (d >= f.len) return null;
+  for (let i = 1; i < f.pts.length; i++) {
+    const [x0, y0] = f.pts[i - 1], [x1, y1] = f.pts[i], seg = Math.abs(x1 - x0) + Math.abs(y1 - y0);
+    if (d <= seg) { const k = seg ? d / seg : 0; return [x0 + (x1 - x0) * k, y0 + (y1 - y0) * k]; }
+    d -= seg;
+  }
+  return null;
+}
 
 // ---------- drawing ----------
 function drawWorld(now) {
   const g = wx;
   g.drawImage(bg, 0, 0);
-  // board notes (one paper per Now ticket / stage)
-  for (const b of boards) {
-    const n = b.kind === "tickets" ? ((state && state.tickets && (state.tickets.Now || []).length) || 0) : ((state && state.research && state.research.stages.length) || 0);
+  for (const b of spots) {          // papers on the boards
+    const n = b.kind === "tickets" ? ((state && state.tickets && (state.tickets.Now || []).length) || 0)
+            : b.kind === "research" ? ((state && state.research && state.research.stages.length) || 0) : ((state && state.agents.length) || 0);
     for (let i = 0; i < Math.min(n, 8); i++) {
       g.fillStyle = ["#fff6c8", "#ffffff", "#ffd9d0", "#d9f0ff"][i % 4];
-      g.fillRect(b.x * T + 6 + (i % 4) * 13, 7 + Math.floor(i / 4) * 9, 9, 7);
+      g.fillRect(b.x * T + 6 + (i % 4) * 13, 11 * T - 7 + Math.floor(i / 4) * 7, 9, 5);
     }
   }
+  { const nc = neonCounts(), X = 23 * T, Y = 12 * T;      // papers in the trays: left, prompts to run; right, results to check
+    for (let i = 0; i < Math.min(nc.run, 3); i++) { g.fillStyle = i % 2 ? "#fff6c8" : "#ffe7a3"; g.fillRect(X, Y + 2 - i * 2, 5, 2); }
+    for (let i = 0; i < Math.min(nc.check, 3); i++) { g.fillStyle = i % 2 ? "#ffffff" : "#d9f0ff"; g.fillRect(X + 11, Y + 2 - i * 2, 5, 2); } }
+  if (pendingCount()) { g.fillStyle = "#e5484d"; g.fillRect(20 * T + 13, 11 * T - 6, 2, 9); g.fillRect(20 * T + 13, 11 * T - 6, 5, 3); }   // flag up
   const order = [];
   for (const d of desks) order.push({ y: d.sy * T, draw: () => drawDeskAndAgent(g, d, now) });
-  order.push({ y: player.py + 1, draw: () => drawPlayer(g, now) });
+  order.push({ y: player.py + 1, draw: () => drawPlayer(g) });
+  order.push({ y: 12 * T, draw: () => drawNeon(g, now) });
   order.sort((a, b) => a.y - b.y).forEach(o => o.draw());
+  for (let i = flights.length - 1; i >= 0; i--) {
+    const p = flightPos(flights[i], now);
+    if (!p) { flights[i].landed = flights[i].landed || now; if (now - flights[i].landed > 2500) flights.splice(i, 1); continue; }
+    const X = Math.round(p[0] * T + 3), Y = Math.round(p[1] * T + 2 + Math.sin(now / 90) * 1.5);
+    g.fillStyle = "rgba(0,0,0,0.2)"; g.fillRect(X + 1, Y + 9, 10, 2);
+    g.fillStyle = "#fffdf6"; g.fillRect(X, Y, 11, 8); g.fillStyle = "#c9b98f"; g.fillRect(X, Y, 11, 1); g.fillRect(X, Y + 7, 11, 1);
+    g.fillStyle = "#d8483c"; g.fillRect(X + 4, Y + 3, 3, 2);
+    g.fillStyle = "#9c8a62"; for (let k = 0; k < 5; k++) { g.fillRect(X + k, Y + 1 + k * 0.6, 1, 1); g.fillRect(X + 10 - k, Y + 1 + k * 0.6, 1, 1); }
+  }
 }
 function drawDeskAndAgent(g, d, now) {
   const st = deskState(d), s = st.state;
-  if (s !== "idle") {
+  const sitting = d.kind === "senior" ? !!sessionOf(d.sid) : s !== "idle";
+  if (sitting) {
     const bob = s === "working" ? ((Math.floor(now / 180) + d.dx) % 2) : 0;
-    const X = d.sx * T - 2, Y = d.sy * T + 5;
-    drawSprite(g, SEATED, X, Y - bob, palette(d.name, false), false, 0);
-    if (s === "working") {      // hands on keyboard
-      g.fillStyle = "#f1c9a5"; g.fillRect(X + (bob ? 1 : 2), Y + 9, 2, 2); g.fillRect(X + (bob ? 9 : 8), Y + 9, 2, 2);
-    }
+    const X = d.sx * T - 2, Y = d.sy * T + 5, name = d.kind === "senior" ? deskLabel(d) : (runAt(d) || {}).type || "";
+    const pal = palette(name + (d.kind === "junior" ? d.sid : ""), d.kind);
+    drawSprite(g, SEATED, X, Y - bob, pal, false, 0);
+    if (d.kind === "senior") { g.fillStyle = pal.t; g.fillRect(X + 5, Y + 6 - bob, 2, 3); }   // tie
+    if (s === "working") { g.fillStyle = "#f1c9a5"; g.fillRect(X + (bob ? 1 : 2), Y + 9, 2, 2); g.fillRect(X + (bob ? 9 : 8), Y + 9, 2, 2); }
   }
   let screen = "#1d2130";
   if (s === "working") screen = (Math.floor(now / 300) + d.dx) % 3 ? "#4fd1c5" : "#3bb3a9";
@@ -428,8 +529,34 @@ function drawDeskAndAgent(g, d, now) {
   else if (s === "blocked") screen = "#fc8181";
   drawDesk(g, d, screen);
 }
-function drawPlayer(g, now) {
-  const pal = palette("you", true), X = Math.round(player.px) + 2, Y = Math.round(player.py) + 1;
+function drawNeon(g, now) {      // an original little comet creature that minds the Neon tray (Neon itself runs outside)
+  const nc = neonCounts(), X = 24 * T, base = 12 * T;
+  const hop = nc.run ? Math.round(Math.abs(Math.sin(now / 160)) * 3) : 0, bob = nc.run ? 0 : Math.round(Math.sin(now / 420));
+  const Y = base - hop + bob, sleep = !nc.run && !nc.check, blink = Math.floor(now / 160) % 26 === 0;
+  g.fillStyle = "rgba(0,0,0,0.18)"; g.fillRect(X + 4, base + 14, 8, 2);
+  const glow = (a) => `rgba(111,243,230,${a})`, flick = 0.75 + 0.25 * Math.sin(now / 120);
+  g.fillStyle = glow(0.95 * flick); g.fillRect(X + 12, Y + 10, 3, 2);       // comet tail, curling up behind it
+  g.fillStyle = glow(0.7 * flick); g.fillRect(X + 14, Y + 8, 2, 2);
+  g.fillStyle = glow(0.45 * flick); g.fillRect(X + 15, Y + 6, 1, 2);
+  g.fillStyle = glow(0.25 * flick); g.fillRect(X + 15, Y + 4, 1, 1);
+  const blob = (inset, col) => {                                        // a round body: rows narrow at top and bottom
+    g.fillStyle = col;
+    g.fillRect(X + 5 + inset, Y + 4 + inset, 6 - 2 * inset, 1); g.fillRect(X + 4 + inset, Y + 5 + inset, 8 - 2 * inset, 1);
+    g.fillRect(X + 3 + inset, Y + 6, 10 - 2 * inset, 6); g.fillRect(X + 4 + inset, Y + 12 - inset, 8 - 2 * inset, 1); g.fillRect(X + 5 + inset, Y + 13 - inset, 6 - 2 * inset, 1);
+  };
+  blob(0, "#2b2d5e"); blob(1, "#5a5fc8");
+  g.fillStyle = "#8f95ea"; g.fillRect(X + 6, Y + 10, 4, 2);
+  g.fillStyle = "#2b2d5e"; g.fillRect(X + 5, Y + 14, 2, 1); g.fillRect(X + 9, Y + 14, 2, 1);   // feet
+  g.fillStyle = glow(flick); g.fillRect(X + 8, Y + 1, 1, 3); g.fillRect(X + 7, Y + 2, 3, 1);    // a little star on its head
+  if (sleep || blink) { g.fillStyle = "#1a1a2e"; g.fillRect(X + 5, Y + 8, 2, 1); g.fillRect(X + 9, Y + 8, 2, 1); }
+  else {
+    g.fillStyle = "#ffffff"; g.fillRect(X + 5, Y + 6, 2, 3); g.fillRect(X + 9, Y + 6, 2, 3);
+    g.fillStyle = "#1a1a2e"; g.fillRect(X + 6, Y + 7, 1, 2); g.fillRect(X + 9, Y + 7, 1, 2);
+    g.fillStyle = "#f29bb5"; g.fillRect(X + 4, Y + 9, 1, 1); g.fillRect(X + 11, Y + 9, 1, 1);
+  }
+}
+function drawPlayer(g) {
+  const pal = palette("you", "player"), X = Math.round(player.px) + 2, Y = Math.round(player.py) + 1;
   const walk = player.moving ? (player.step % 2 ? 1 : -1) : 0;
   const rows = player.dir === "up" ? BODY_BACK : player.dir === "down" ? BODY_FRONT : BODY_SIDE;
   g.fillStyle = "rgba(0,0,0,0.18)"; g.fillRect(X + 2, Y + 13, 8, 2);
@@ -438,64 +565,83 @@ function drawPlayer(g, now) {
   if (player.dir !== "up") { const cx0 = player.dir === "left" ? X + 1 : player.dir === "right" ? X + 7 : X + 4; g.fillRect(cx0, Y + 1, 4, 1); }
 }
 
+const sx = wxp => (wxp - cam.x) * S, sy = wyp => (wyp - cam.y) * S;   // world pixels -> screen pixels
 function bubble(text, wxp, wyp, col) {        // speech bubble above a world point, drawn at screen scale
   const fs = Math.max(11, Math.round(S * 3.6)); cx.font = `600 ${fs}px ${FONT}`;
-  const w = cx.measureText(text).width + fs, h = fs * 1.7, x = clamp(wxp * S - w / 2, 4, cv.width - w - 4), y = wyp * S - h - 6;
+  const w = cx.measureText(text).width + fs, h = fs * 1.7, x = clamp(sx(wxp) - w / 2, 4, cv.width - w - 4), y = sy(wyp) - h - 6;
+  if (y < -h || y > cv.height || sx(wxp) < 0 || sx(wxp) > cv.width) return;   // off screen: no bubble pinned to the edge
   cx.fillStyle = "#fffdf6"; cx.strokeStyle = col || "#2a2d38"; cx.lineWidth = Math.max(2, S * 0.7);
   roundRect(x, y, w, h, fs * 0.35); cx.fill(); cx.stroke();
-  cx.fillStyle = "#22242c"; cx.textBaseline = "middle"; cx.fillText(text, x + fs / 2, y + h / 2 + 1);
+  cx.fillStyle = "#22242c"; cx.textBaseline = "middle"; cx.textAlign = "left"; cx.fillText(text, x + fs / 2, y + h / 2 + 1);
 }
 function roundRect(x, y, w, h, r) { cx.beginPath(); cx.moveTo(x + r, y); cx.arcTo(x + w, y, x + w, y + h, r); cx.arcTo(x + w, y + h, x, y + h, r); cx.arcTo(x, y + h, x, y, r); cx.arcTo(x, y, x + w, y, r); cx.closePath(); }
+function plate(text, wxp, wyp, col, size) {
+  cx.font = `600 ${size}px ${FONT}`; cx.textAlign = "center"; cx.textBaseline = "top";
+  const lw = cx.measureText(text).width + 8;
+  cx.fillStyle = "rgba(20,22,28,0.72)"; cx.fillRect(sx(wxp) - lw / 2, sy(wyp) + 2, lw, size + 4);
+  cx.fillStyle = col; cx.fillText(text, sx(wxp), sy(wyp) + 4); cx.textAlign = "left";
+}
 
 function drawOverlay(now) {
-  // name plates and bubbles
-  const small = Math.max(10, Math.round(S * 3.2));
+  const small = Math.max(10, Math.round(S * 3.2)), hs = Math.max(11, Math.round(S * 3.6));
+  for (const r of rooms) {                  // a sign over each room's door: who works here
+    const s = sessionOf(r.sid); if (!s) continue;
+    const more = overflow(r.sid), txt = `${s.name}${s.branch ? " · " + s.branch : ""}${more ? ` · +${more} more` : ""}`;
+    plate(txt.length > 30 ? txt.slice(0, 29) + "…" : txt, (r.x0 + 6.5) * T, 0.9 * T, "#f4efe6", small);
+  }
+  const landed = {};
+  for (const f of flights) if (f.landed) landed[f.to] = f.from;
   for (const d of desks) {
-    const st = deskState(d), s = st.state, cxw = d.dx * T + T / 2;
-    cx.font = `600 ${small}px ${FONT}`; cx.textAlign = "center"; cx.textBaseline = "top";
-    const label = d.planner ? "planner" : d.name, n = d.planner ? 0 : runsFor(d.name).length;
-    cx.fillStyle = "rgba(20,22,28,0.72)"; const lw = cx.measureText(label + (n > 1 ? ` ×${n}` : "")).width + 8;
-    cx.fillRect(cxw * S - lw / 2, (d.dy * T + 16) * S + 2, lw, small + 4);
-    cx.fillStyle = STATE_COL[s] || "#ddd"; cx.fillText(label + (n > 1 ? ` ×${n}` : ""), cxw * S, (d.dy * T + 16) * S + 4);
-    cx.textAlign = "left";
+    const st = deskState(d), s = st.state, label = deskLabel(d), cxw = d.dx * T + T / 2;
+    if (label) plate(label, cxw, d.dy * T + 16, STATE_COL[s] || "#ddd", small);
     const top = d.sy * T - 2 - (s === "waiting" ? Math.abs(Math.sin(now / 200)) * 3 : 0);
-    if (s === "waiting") bubble("!", cxw, top, STATE_COL.waiting);
-    else if (s === "working" && st.action) bubble(st.action.length > 24 ? st.action.slice(0, 23) + "…" : st.action, cxw, top, STATE_COL.working);
+    if (d.kind === "senior" && landed[d.sid] !== undefined) bubble(`✉ from ${landed[d.sid]}`, cxw, top, "#8aa0c8");
+    else if (s === "waiting") bubble("!", cxw, top, STATE_COL.waiting);
+    else if (s === "working" && st.action) bubble(short(st.action, 24), cxw, top, STATE_COL.working);
     else if (s === "done") bubble("✓ done", cxw, top, STATE_COL.done);
     else if (s === "partial") bubble("~ partial", cxw, top, STATE_COL.partial);
     else if (s === "blocked") bubble("✗ blocked", cxw, top, STATE_COL.blocked);
   }
-  // HUD: project, recording, roster status
-  const hs = Math.max(11, Math.round(S * 3.6)); cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top";
+  const n = pendingCount(); if (n) plate(`${n} waiting`, 20.5 * T, 12 * T, "#f6ad55", small);
+  { const nc = neonCounts(), top = 12 * T - 2 - (nc.run ? Math.abs(Math.sin(now / 160)) * 3 : 0);
+    if (nc.run) bubble("!", 24.5 * T, top, STATE_COL.waiting); else if (nc.check) bubble("…", 24.5 * T, top, STATE_COL.working); else bubble("z z", 24.5 * T, top, STATE_COL.idle); }
+  { const nc = neonCounts(), bits = [nc.run && `${nc.run} to run`, nc.check && `${nc.check} to check`].filter(Boolean);
+    plate(bits.length ? `Neon · ${bits.join(" · ")}` : "Neon hand-offs", 23.5 * T, 13 * T, nc.run ? "#f6ad55" : nc.check ? STATE_COL.working : "#cfd3dc", small); }
+  // HUD: project, recording, sessions
+  cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top"; cx.textAlign = "left";
   const title = `${state ? state.project : "…"} · office`;
-  cx.fillStyle = "rgba(20,22,28,0.8)"; cx.fillRect(8, 8, cx.measureText(title).width + 20, hs * 2.6);
+  cx.fillStyle = "rgba(20,22,28,0.8)"; cx.fillRect(8, 8, Math.max(cx.measureText(title).width, hs * 12) + 20, hs * 2.6);
   cx.fillStyle = "#f4efe6"; cx.fillText(title, 18, 14);
   cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`;
+  const ns = state ? state.sessions.length : 0;
   cx.fillStyle = offline ? STATE_COL.blocked : state && state.recording ? STATE_COL.done : STATE_COL.waiting;
-  cx.fillText(offline ? "● office server stopped" : state && state.recording ? "● live" : "● not recording: no .claude/office/", 18, 14 + hs * 1.2);
+  cx.fillText(offline ? "● office server stopped" : state && state.recording ? `● live · ${ns} session${ns === 1 ? "" : "s"}` : "● not recording: no .claude/office/", 18, 14 + hs * 1.2);
   // alert banner when someone waits
-  const waiting = desks.filter(d => deskState(d).state === "waiting");
+  const waiting = desks.filter(d => d.kind === "senior" && deskState(d).state === "waiting");
   if (waiting.length) {
-    const asking = waiting.filter(d => deskState(d).rid);
-    const who = waiting.map(d => d.planner ? "planner" : d.name).join(", ");
-    const msg = asking.length ? `! ${asking.map(d => d.planner ? "planner" : d.name).join(", ")} asks permission: walk over to answer` : `! ${who} needs you`;
-    cx.font = `700 ${hs}px ${FONT}`; const w = cx.measureText(msg).width + 28;
+    const asking = waiting.filter(d => asksOf(sessionOf(d.sid)).length);
+    const msg = asking.length ? `! ${asking.map(deskLabel).join(", ")} ask${asking.length > 1 ? "" : "s"} your permission: walk over to answer` : `! ${waiting.map(deskLabel).join(", ")} need${waiting.length > 1 ? "" : "s"} you`;
+    cx.font = `700 ${hs}px ${FONT}`; const w = Math.min(cv.width - 16, cx.measureText(msg).width + 28);
     cx.fillStyle = Math.floor(now / 500) % 2 ? "#f6ad55" : "#e0913a"; cx.fillRect(cv.width - w - 8, 8, w, hs * 1.9);
     cx.fillStyle = "#22242c"; cx.fillText(msg, cv.width - w + 6, 8 + hs * 0.45);
   }
-  // delivery notices for messages sent in the last 30 seconds
-  if (state && state.messages) {
-    const recent = state.messages.filter(m => state.now - m.ts < 30).slice(0, 3);
+  // notices: your messages (30 s) and mail between sessions (60 s)
+  if (state) {
+    const notes = [];
+    for (const m of (state.messages || []).filter(m => state.now - m.ts < 30).slice(0, 3)) {
+      notes.push({ txt: `✉ message to ${m.label || m.to}: ${m.status === "delivered" ? "delivered ✓" : "waiting for its next step"}`, col: m.status === "delivered" ? STATE_COL.done : "#cfd3dc" });
+    }
+    for (const m of (state.mail || []).slice().reverse()) {
+      const txt = `✉ ${m.from} → ${m.to}${m.about ? ": " + short(m.about, 40) : ""}`;
+      if (!notes.some(n => n.txt === txt) && notes.length < 5) notes.push({ txt, col: "#a9b9de" });
+    }
     cx.font = `600 ${Math.round(hs * 0.85)}px ${FONT}`;
-    recent.forEach((m, i) => {
-      const what = m.kind === "stop" ? "send home" : "message";
-      const txt = `✉ ${what} to ${m.label || m.to}: ${m.status === "delivered" ? "delivered ✓" : "waiting for its next step"}`;
-      const w = cx.measureText(txt).width + 20, yy = 8 + hs * 2.9 + i * hs * 1.6;
+    notes.slice(0, 5).forEach((n, i) => {
+      const w = cx.measureText(n.txt).width + 20, yy = 8 + hs * 2.9 + i * hs * 1.6;
       cx.fillStyle = "rgba(20,22,28,0.82)"; cx.fillRect(8, yy, w, hs * 1.4);
-      cx.fillStyle = m.status === "delivered" ? STATE_COL.done : "#cfd3dc"; cx.fillText(txt, 18, yy + hs * 0.25);
+      cx.fillStyle = n.col; cx.fillText(n.txt, 18, yy + hs * 0.25);
     });
   }
-  // hint
   if (!dialog) {
     cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; const hint = "Arrows / WASD move · E talk · T message · Esc close";
     const w = cx.measureText(hint).width + 16; cx.fillStyle = "rgba(20,22,28,0.7)"; cx.fillRect(cv.width / 2 - w / 2, cv.height - hs * 1.8 - 6, w, hs * 1.6);
@@ -510,13 +656,14 @@ function drawDialog(now) {
   roundRect(x, y, w, h, fs * 0.5); cx.fill(); cx.stroke();
   cx.strokeStyle = "#8aa0c8"; cx.lineWidth = Math.max(1, S * 0.5); roundRect(x + 6, y + 6, w - 12, h - 12, fs * 0.35); cx.stroke();
   dialog.chars += 2;
-  let left = dialog.chars; cx.font = `600 ${fs}px ${FONT}`; cx.textBaseline = "top"; cx.fillStyle = "#22242c";
+  let left = dialog.chars; cx.textBaseline = "top"; cx.textAlign = "left"; cx.fillStyle = "#22242c";
   lines.slice(0, 5).forEach((ln, i) => {
     if (left <= 0) return;
     const part = ln.slice(0, left); left -= ln.length + 1;
     cx.font = `${i === 0 ? 700 : 500} ${fs}px ${FONT}`; cx.fillText(part, x + pad, y + pad + i * lh);
   });
   if (dialog.mode === "choose") {      // the choice list, at the right of the box
+    cx.font = `700 ${fs}px ${FONT}`;
     const cw = Math.max(...dialog.choices.map(c => cx.measureText(c.label).width)) + fs * 3, chh = lh * dialog.choices.length + pad;
     const bx0 = x + w - cw, by0 = y - chh - 6;
     cx.fillStyle = "#fffdf6"; cx.strokeStyle = "#2a2d38"; cx.lineWidth = Math.max(3, S); roundRect(bx0, by0, cw, chh, fs * 0.4); cx.fill(); cx.stroke();
@@ -535,19 +682,25 @@ function drawDialog(now) {
   cx.fillText(`${dialog.page + 1}/${dialog.pages.length}`, x + w - pad - fs * 2.6, y + pad * 0.5);
 }
 
-// ---------- loop, resize, polling ----------
+// ---------- loop, camera, resize, polling ----------
 function resize() {
-  S = Math.max(2, Math.floor(Math.min(innerWidth / (MW * T), innerHeight / (MH * T))));
-  cv.width = MW * T * S; cv.height = MH * T * S;
+  S = Math.max(2, Math.floor(Math.min(innerWidth / (VW * T), innerHeight / (VH * T))));
+  cv.width = VW * T * S; cv.height = VH * T * S;
   cv.style.marginTop = Math.max(0, (innerHeight - cv.height) / 2) + "px";
 }
 addEventListener("resize", () => { resize(); if (sayBox.style.display === "block") placeSayBox(); });
+function follow() {               // the camera keeps the player in view, as in the old handheld games
+  const vw = VW * T, vh = VH * T, ww = MW * T, wh = MH * T;
+  cam.x = ww <= vw ? (ww - vw) / 2 : clamp(Math.round(player.px + T / 2 - vw / 2), 0, ww - vw);
+  cam.y = wh <= vh ? (wh - vh) / 2 : clamp(Math.round(player.py + T / 2 - vh / 2), 0, wh - vh);
+}
 function frame(now) {
-  tick++;
   updatePlayer(now);
+  follow();
   drawWorld(now);
   cx.imageSmoothingEnabled = false;
-  cx.drawImage(world, 0, 0, cv.width, cv.height);
+  cx.fillStyle = "#1b1d24"; cx.fillRect(0, 0, cv.width, cv.height);
+  cx.drawImage(world, -cam.x * S, -cam.y * S, world.width * S, world.height * S);
   drawOverlay(now);
   requestAnimationFrame(frame);
 }
@@ -555,8 +708,12 @@ async function poll() {
   try {
     const r = await fetch("/state", { cache: "no-store" });
     state = await r.json(); offline = false;
-    const key = state.agents.map(a => a.name).join(",") + "|" + !!state.research;
-    if (key !== mapKey) { mapKey = key; buildMap(); if (solid(player.x, player.y)) { player.x = 14; player.y = 13; player.px = 14 * T; player.py = 13 * T; } }
+    const key = state.sessions.slice(0, MAX_ROOMS).map(s => s.sid + ":" + s.name).join(",") + "|" + !!state.research;
+    if (key !== mapKey) {
+      mapKey = key; buildMap();
+      if (solid(player.x, player.y) || player.x >= MW) placePlayer(13, 15);
+    }
+    syncSlots(); trackMail();
     document.title = `${state.project} · solo-team office`;
   } catch (e) { offline = true; }
 }

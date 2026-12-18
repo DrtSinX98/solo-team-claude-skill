@@ -85,7 +85,7 @@ Continue a subagent with `SendMessage` while its context is still valid; respawn
 
 ## 7. Record and report
 
-When the ticket passes: move it to **Done** in `docs/TICKETS.md` with the date, the commit and how it was verified; put decisions into the PRD's open decisions or the TAD's decision list. Then report in at most four lines (what changed, what to run, what is unverified, the one decision needed), followed by:
+When the ticket passes: move it to **Done** in `docs/TICKETS.md` with the date, the commit and how it was verified; put decisions into the PRD's open decisions or the TAD's decision list. In a senior session (a lane, `/solo-team:senior`), send that record to the lead instead; only the lead edits the tickets and docs. Then report in at most four lines (what changed, what to run, what is unverified, the one decision needed), followed by:
 
 ```
 ROSTER       <n> agents — <name>:<model>, ...

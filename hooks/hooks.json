@@ -1,5 +1,5 @@
 {
-  "description": "solo-team office: records agent activity to .claude/office/ and delivers what the user does in the office (messages, stop, Allow/Deny), only in projects that have a .claude/office/ folder. Silent; never blocks unless the office page is open and a permission request waits for it.",
+  "description": "solo-team office: records session and agent activity to .claude/office/ (the main checkout's, for sessions in a git worktree) and delivers what the user does in the office (messages, stop, Allow/Deny), only in projects that have a .claude/office/ folder. Silent; never blocks unless the office page is open and a permission request waits for it.",
   "hooks": {
     "SessionStart": [
       {

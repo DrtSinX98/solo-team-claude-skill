@@ -1,12 +1,12 @@
 ---
 name: office
-description: Open the office, a small top-down pixel-art office in the browser where the user walks a character between desks, sees each agent of the project live (working, waiting, done, blocked), and can talk to agents, approve or deny their permission requests, send them home, and assign tickets to the planner. Use when the user runs /solo-team:office, asks to see, watch, track or talk to the agents, or asks to stop the office.
+description: Open the office, a top-down pixel-art building in the browser with a room per running Claude Code session (lead and senior lanes) and a desk per working subagent, where the user walks a character around, sees everyone live (working, waiting, done, blocked) and the messages sessions send each other, and can talk to sessions, answer permission requests and hand out tickets. Subagents are watched, not addressed: they take their work from their session. Use when the user runs /solo-team:office, asks to see, watch, track or talk to the agents or sessions, or asks to stop the office.
 argument-hint: "[stop]"
 ---
 
 # Office
 
-A local view of this project's agents that the user can also act from. The plugin's hooks write what the planner and each subagent are doing to `.claude/office/events.jsonl`; a small local server turns that into a live office at `http://127.0.0.1:<port>/`, and hands what the user does there back to the hooks.
+A local view of this project's sessions and agents that the user can also act from. The plugin's hooks write what each session and each subagent is doing to `.claude/office/events.jsonl` (sessions in a git worktree of the project, such as senior lanes, write to the main checkout's office); a small local server turns that into a live office at `http://127.0.0.1:<port>/`, and hands what the user does there back to the hooks.
 
 Paths: the server and page are in `${CLAUDE_SKILL_DIR}` (if the variable is not expanded: `find ~/.claude/plugins -path '*solo-team*/skills/office/server.py'`). Run every command from the project root.
 
@@ -26,7 +26,7 @@ Paths: the server and page are in `${CLAUDE_SKILL_DIR}` (if the variable is not 
    ```
    If the health check fails, show the last lines of `.claude/office/server.log` and stop.
 4. **Open the browser**: `open "http://127.0.0.1:$PORT/"` on macOS, `xdg-open` on Linux, `start` on Windows. If that fails, just give the link.
-5. **Report** in two lines: the link, and the controls (arrow keys or WASD to walk; E or Space to open an agent or a board and pick an action; T to message the agent you face; Esc to close).
+5. **Report** in two lines: the link, and the controls (arrow keys or WASD to walk; E or Space to open a desk, a board or the mailbox and pick an action; T to message whoever you face; Esc to close).
 
 ## Stop (`/solo-team:office stop`)
 
@@ -40,15 +40,19 @@ Recording continues while `.claude/office/` exists; to stop recording too, the u
 
 | In the office | Delivered by the hooks |
 |---|---|
-| **Talk** to a working agent or the planner (T, or E → Talk) | at the agent's next tool call; for the planner, also at the end of its turn (it continues) or with the user's next prompt if it is idle |
-| **Allow / Deny** a permission request | the permission hook waits up to 45 s for the answer **only while the office page is open**; otherwise, or on timeout, the normal prompt appears in the terminal |
-| **Send home** an agent | its next tool call is refused and it is told to stop and report `blocked` |
-| **Assign** a ticket at the board | a message to the planner to start it |
+| **Talk** to a session at its senior desk (T, or E → Talk); T at a junior's desk writes to its senior, naming the junior's task | at the session's next tool call, at the end of its turn (it continues), or with the user's next prompt if it is idle |
+| **Allow / Deny** a permission request, the session's own or one of its juniors', at the senior desk | the permission hook waits up to 45 s for the answer **only while the office page is open**; otherwise, or on timeout, the normal prompt appears in the terminal |
+| **Give a ticket** to a session, at its desk or the ticket board | a message to that session to start it (the ticket's lane is offered first) |
 
-Messages are shown to the agent as the user's own instruction, sent from the office. An idle session can't be woken by a hook; the message waits for the next prompt.
+Juniors' desks are view-only, as in Claude Code: a subagent takes its work from its session, and anything it needs from the user comes through that session.
+
+Messages are shown as the user's own instruction, sent from the office. An idle session can't be woken by a hook; the message waits for the next prompt.
+
+What else is in the building: a letter flies between rooms when one session messages another (`SendMessage`); the **mailbox** holds unread messages for sessions that weren't running (`.claude/sessions/pending-messages.md`); the **Neon hand-off table**, minded by a small comet creature (it hops when a prompt waits for you, sleeps when there's nothing), shows the research advisor's hand-offs in `docs/research/neon/` (a prompt waiting for the user to run in Neon, a result waiting for the fact-check); Neon itself runs outside Claude Code and isn't watched; the **hire board** lists the roster in `.claude/agents/` with each agent's last result.
 
 ## Notes
 
 - The server listens on 127.0.0.1 only. It writes only inside `.claude/office/` (inbox, decisions, a heartbeat). Its POST endpoints need the per-run token embedded in the page and a same-origin request, so other websites can't send anything to the agents.
 - Requires `python3` (standard library only). Events are kept short: file names, not contents; a command's first word only. The log rotates at 5 MB.
-- Desks come from `.claude/agents/*.md` (up to 12); the ticket board from `docs/TICKETS.md`; the research board from `docs/RESEARCH_MAP.md`.
+- A room appears when a session starts and empties when it ends or has been quiet for 30 minutes (up to 8 rooms; the camera follows the player). Rooms are named by lane (`/solo-team:senior <lane>`), `lead` for the main checkout, or the worktree folder. Each room has 4 junior desks, filled as subagents start; more show as `+n` on the room's sign.
+- The ticket board reads `docs/TICKETS.md`; the research board `docs/RESEARCH_MAP.md`.

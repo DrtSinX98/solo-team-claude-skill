@@ -31,7 +31,7 @@ Fill `docs/RESEARCH_MAP.md`:
 - **Open questions**, ranked by how much the answer would change the plan, not by how interesting they are.
 - **Parking lot**: anything outside the PRD's scope, one line each. Parked ideas are not pursued unless the user moves them in.
 
-Research tasks the user approves go to `docs/TICKETS.md`, routed to `researcher` (or to `report-writer` for write-ups).
+Research tasks the user approves go to `docs/TICKETS.md`, routed to `researcher` (or to `report-writer` for write-ups). If the project runs sessions in lanes, give each ticket the lane that should do it (`lane: <lane>`), and say which senior session to start for it.
 
 ## 3. Research an open question
 

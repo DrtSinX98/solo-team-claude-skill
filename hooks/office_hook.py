@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """solo-team office hook: records agent activity and delivers what the user does in the office.
 
-Runs on Claude Code hook events, only in projects with a .claude/office/ folder.
+Runs on Claude Code hook events, only in projects with a .claude/office/ folder. Sessions in a git
+worktree of the project (senior lanes) use the main checkout's office, so all sessions show in one place.
 - Records one short JSON line per event to .claude/office/events.jsonl.
-- Delivers messages the office left in .claude/office/inbox/:
-    to an agent    -> its next PostToolUse (additionalContext); "stop" -> its next PreToolUse (deny)
-    to the planner -> its next PostToolUse, its Stop (block, so it continues), or the next UserPromptSubmit
-- PermissionRequest: if the office page is open, waits up to WAIT_S for Allow/Deny from it;
+- Delivers messages the office left in .claude/office/inbox/ for a session (never to its subagents, which
+  take their work from the session): at the session's next PostToolUse, its Stop (block, so it continues),
+  or its next UserPromptSubmit.
+- PermissionRequest (the session's or a subagent's): if the office page is open, waits up to WAIT_S for Allow/Deny from it;
   otherwise, or on timeout, returns nothing and the normal prompt appears.
 Never fails: any error exits 0 with no output.
 """
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import uuid
@@ -20,6 +23,29 @@ from urllib.parse import urlparse
 MAX_BYTES = 5 * 1024 * 1024   # rotate the event log at 5 MB
 WAIT_S = 45                   # how long a permission request waits for the office
 VIEWER_FRESH_S = 5            # the office page counts as open if it polled this recently
+LANE_RE = re.compile(r"^\s*/solo-team:senior\s+(?!add\b)([a-z0-9][a-z0-9-]{0,39})\s*$")
+
+
+def git(root, *args):
+    try:
+        out = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=2)
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def find_office(root):
+    """The project's office folder, or None. A git worktree (its .git is a file) uses the main checkout's."""
+    office = os.path.join(root, ".claude", "office")
+    if os.path.isdir(office):
+        return office
+    if os.path.isfile(os.path.join(root, ".git")):
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if common:
+            office = os.path.join(os.path.dirname(common), ".claude", "office")
+            if os.path.isdir(office):
+                return office
+    return None
 
 
 def detail(tool, inp):
@@ -40,6 +66,9 @@ def detail(tool, inp):
         return urlparse(str(inp.get("url", ""))).netloc
     if tool in ("Agent", "Task"):
         return str(inp.get("description", ""))[:80]
+    if tool == "SendMessage":
+        first = str(inp.get("summary") or inp.get("message", "")).strip().split("\n")[0]
+        return first[:60]
     if tool == "Skill":
         return str(inp.get("skill", inp.get("name", "")))[:40]
     return ""
@@ -142,7 +171,7 @@ def wait_for_decision(office, data, row):
     os.makedirs(pend_dir, exist_ok=True)
     pend = os.path.join(pend_dir, rid + ".json")
     with open(pend, "w", encoding="utf-8") as f:
-        json.dump({"rid": rid, "ts": row["ts"], "aid": row.get("aid"), "type": row.get("type"),
+        json.dump({"rid": rid, "ts": row["ts"], "sid": row.get("sid"), "aid": row.get("aid"), "type": row.get("type"),
                    "tool": row.get("tool"), "detail": row.get("detail")}, f)
     dec = os.path.join(dec_dir, rid + ".json")
     try:
@@ -166,14 +195,23 @@ def wait_for_decision(office, data, row):
 def main():
     data = json.loads(sys.stdin.read() or "{}")
     root = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
-    office = os.path.join(root, ".claude", "office")
-    if not os.path.isdir(office):
+    office = find_office(root)
+    if not office:
         return
     ev = data.get("hook_event_name", "")
     aid = str(data.get("agent_id") or "")[:40]
-    row = {"ts": round(time.time(), 3), "ev": ev, "sid": str(data.get("session_id", ""))[:12]}
+    sid = str(data.get("session_id", ""))[:12]
+    row = {"ts": round(time.time(), 3), "ev": ev, "sid": sid}
     if aid:
         row["aid"] = aid
+    else:
+        row["dir"] = os.path.basename(os.path.abspath(root))[:60]
+        if ev in ("SessionStart", "UserPromptSubmit"):
+            row["branch"] = git(root, "rev-parse", "--abbrev-ref", "HEAD")[:60]
+        if ev == "UserPromptSubmit":
+            m = LANE_RE.match(str(data.get("prompt", "")))
+            if m:
+                row["lane"] = m.group(1)
     if data.get("agent_type"):
         row["type"] = str(data["agent_type"])[:40]
     if ev in ("PreToolUse", "PermissionRequest"):
@@ -184,6 +222,8 @@ def main():
             inp = data.get("tool_input") or {}
             row["spawn"] = str(inp.get("subagent_type") or "general-purpose")[:40]
             row["task"] = str(inp.get("description", ""))[:120]
+        if ev == "PreToolUse" and tool == "SendMessage":
+            row["to"] = str((data.get("tool_input") or {}).get("to", ""))[:40]
     elif ev == "Notification":
         row["note"] = str(data.get("message", ""))[:120]
         row["kind"] = str(data.get("notification_type", data.get("type", "")))[:40]
@@ -196,29 +236,23 @@ def main():
     if ev != "PostToolUse":
         record(office, row)
 
-    who = aid or "planner"
-    if ev == "PreToolUse" and aid:
-        if take(office, aid, ("stop",)):
-            record(office, {"ts": round(time.time(), 3), "ev": "OfficeStop", "aid": aid, "type": row.get("type", "")})
-            emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                  "permissionDecisionReason": "The user stopped you from the solo-team office. Do not start anything new: "
-                  "return your JSON reply now with status \"blocked\" and blocker \"stopped by the user\"."}})
-    elif ev == "PostToolUse":
+    who = "s:" + sid
+    if ev == "PostToolUse" and not aid:
         msgs = take(office, who, ("say",))
         if msgs:
             emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": say_text(msgs)}})
     elif ev == "Stop" and not aid:
-        msgs = take(office, "planner", ("say",))
+        msgs = take(office, who, ("say",))
         if msgs:
             emit({"decision": "block", "reason": say_text(msgs)})
     elif ev == "UserPromptSubmit":
-        msgs = take(office, "planner", ("say",))
+        msgs = take(office, who, ("say",))
         if msgs:
             emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": say_text(msgs)}})
     elif ev == "PermissionRequest":
         behavior = wait_for_decision(office, data, row)
         if behavior:
-            record(office, {"ts": round(time.time(), 3), "ev": "OfficeDecision", "aid": aid, "type": row.get("type", ""), "behavior": behavior})
+            record(office, {"ts": round(time.time(), 3), "ev": "OfficeDecision", "sid": sid, "aid": aid, "type": row.get("type", ""), "behavior": behavior})
             decision = {"behavior": behavior}
             if behavior == "deny":
                 decision["message"] = "The user denied this from the office."

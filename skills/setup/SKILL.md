@@ -94,5 +94,5 @@ Keep it short:
 1. **Files written**, and diffs proposed and still waiting for a yes.
 2. **Open items**: every `TBD (owner)` with its file and section.
 3. **One-time steps** for the user: the `git config core.hooksPath` line; installing ponytail if it isn't (`/plugin marketplace add DietrichGebert/ponytail`, then `/plugin install ponytail@ponytail`); installing a UI skill if the `ui-reviewer` needs one.
-4. **Watching the agents**: `/solo-team:office` opens the live office in the browser.
+4. **Watching the agents**: `/solo-team:office` opens the live office in the browser. **Parallel sessions**: `/solo-team:senior add <lane>` gives a senior session its own lane.
 5. **Kickoff prompt**: fill `templates/kickoff.md` and give it in a code block, ready to paste as the first message of the next session.
