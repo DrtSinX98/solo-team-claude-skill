@@ -122,7 +122,7 @@ def tickets(root):
         if cur and line.lstrip().startswith("- ") and len(out[cur]) < 6:
             t = re.search(r"\*\*(.+?)\*\*", line)
             item = re.sub(r"\s+", " ", (t.group(1) if t else line.lstrip()[2:]).strip())[:80]
-            lane = re.search(r"lane:\s*`?([a-z0-9][a-z0-9-]*)", line)
+            lane = re.search(r"lane:\s*`?([a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?)", line)
             out[cur].append(item + (f" ({lane.group(1)})" if lane else ""))
     return out
 
@@ -369,7 +369,8 @@ def build_state(root):
             continue
         if s["state"] == "working" and now - s["last"] > PLANNER_IDLE_S and not s.get("rid"):
             s["state"], s["action"] = "idle", ""
-        base = s["lane"] or ("lead" if s["dir"] in ("", main_dir) else s["dir"])
+        base = s["lane"].replace("/", "-") or ("lead" if s["dir"] in ("", main_dir) else s["dir"])   # a sub-lane's address: api/auth -> api-auth
+        s["parent"] = s["lane"].split("/")[0] if "/" in s["lane"] else ""
         name, n = base, 2
         while name in used:
             name, n = f"{base} {n}", n + 1
@@ -377,6 +378,12 @@ def build_state(root):
         s["name"], s["kind"] = name, "senior" if s["lane"] else "lead" if base == "lead" else "session"
         s["runs"].sort(key=lambda r: r["start"])
         shown.append(s)
+    kids = {}                                   # sub-lanes go right after their parent, so their offices adjoin
+    for s in shown:
+        if s["parent"] and any(p["lane"] == s["parent"] for p in shown):
+            kids.setdefault(s["parent"], []).append(s)
+    nested = {s["sid"] for ks in kids.values() for s in ks}
+    shown = [x for s in shown if s["sid"] not in nested for x in [s, *kids.get(s["lane"] or "\0", [])]]
     names = {s["sid"]: s["name"] for s in shown}
     recent_mail = []
     for m in mail[-40:]:

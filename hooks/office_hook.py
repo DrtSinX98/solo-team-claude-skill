@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 MAX_BYTES = 5 * 1024 * 1024   # rotate the event log at 5 MB
 WAIT_S = 45                   # how long a permission request waits for the office
 VIEWER_FRESH_S = 5            # the office page counts as open if it polled this recently
-LANE_RE = re.compile(r"^\s*/solo-team:senior\s+(?!add\b)([a-z0-9][a-z0-9-]{0,39})\s*$")
+LANE_RE = re.compile(r"^\s*/solo-team:senior\s+(?!add\b)([a-z0-9][a-z0-9-]{0,39}(?:/[a-z0-9][a-z0-9-]{0,39})?)\s*$")   # a lane, or lane/sub
 
 
 def git(root, *args):
