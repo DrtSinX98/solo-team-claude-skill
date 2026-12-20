@@ -28,7 +28,7 @@ Read what exists, without changing anything:
 
 An empty folder is a new project; anything else is an existing one.
 
-**A workspace** is a folder of several git repos rather than one repo: `git rev-parse --git-dir` fails at the folder, but repos sit in it, directly or a level down (`find . -mindepth 2 -maxdepth 3 -name .git -prune`). List each repo with its remotes and branches. In a workspace, `CLAUDE.md`, the docs and `.claude/` go at the root, every session starts there, and every git step is per repo.
+**A workspace** is a folder of several git repos rather than one repo: `git rev-parse --git-dir` fails at the folder, but repos sit in it. List them with `python3 "${CLAUDE_SKILL_DIR}/../senior/repos.py" .`: repos up to 4 levels down (it skips the lanes folder, build output, caches and hidden folders), a repo-tool or manifest repo's project list first, each with its branch and remote, and which checkouts are the same repo. In a workspace, `CLAUDE.md`, the docs and `.claude/` go at the root, every session starts there, and every git step is per repo.
 
 ## 2. Ask once
 
@@ -36,7 +36,7 @@ Ask everything you can't infer in **one** round, with a recommended default for 
 
 1. **Type**: research (a question to answer, experiments, data, papers) / engineering (a product or tool to ship) / both.
 2. **Interface**: does it have a UI? If yes, add `FRONTEND_SPECS.md` and the `ui-reviewer` agent.
-3. **Git flow**: one repo (branch → review → main) / staging and production repos (work and verify in staging, then promote the verified commits). In a workspace, ask instead, per group of repos that share a flow: the integration branch of each repo (or of each release line, if the project keeps several lines across repos), who pushes, and the private and public remotes if any.
+3. **Git flow**: one repo (branch → review → main) / staging and production repos (work and verify in staging, then promote the verified commits). In a workspace, ask instead, per group of repos that share a flow: the integration branch of each repo (or of each release line, if the project keeps several lines across repos), who pushes, and the private and public remotes if any. Each repo also needs its **canonical path**: with one checkout, propose that path; with several (old lane folders, per-release copies), ask which one, and write `TBD (owner)` until the owner says. Never pick one yourself.
 4. **Sensitive parts** (multi-select): secrets or API keys / personal or confidential data / remote compute (HPC, cloud) / none.
 
 Then, in plain text if not yet known: the one-line goal, the stack, the test and lint commands, and who the owner is (name or role, as they want it written).

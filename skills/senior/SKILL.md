@@ -20,13 +20,15 @@ Pick the mode from the arguments: `add <lane>`, `add <sub> --under <lane>`, `<la
 
 **What a lane owns.** Paths (in a workspace: repos, and paths inside them), or integration work on a release **line** instead of paths, such as `line 2.x: release branches, pins and manifest for 2.x` for projects that keep several release lines across repos. No path and no line is owned by two lanes, except a sub-lane's, which is a part of its parent's.
 
+**Canonical checkouts.** A workspace can hold several checkouts of the same repo (old lane folders, per-release copies). The integration-branch table in `CLAUDE.md` §Git names one **canonical path** per repo: lanes clone from it and land into it. Never pick one yourself. To see the repos and which checkouts are the same repo: `python3 "${CLAUDE_SKILL_DIR}/repos.py" <root>` (up to 4 levels down, a repo-tool or manifest repo's project list first).
+
 **Resources** are things only one lane may use at a time: a physical test device, a board, a signing machine. A resource is named in exactly one lane's row, and only that lane uses it. Another lane that needs it sends the owning lane a request with exactly what to run; the owning lane runs it and reports back.
 
 ## add `<lane>`: register a lane (lead session)
 
 1. **Check where you are.** Single repo: the main checkout (`git rev-parse --git-dir` equals `git rev-parse --git-common-dir`). Workspace: the workspace root (the current folder holds `CLAUDE.md` and `.claude/`). If not, stop and say to run it from the lead.
 2. **Sessions section.** If `CLAUDE.md` has none, fill the template: keep the block for this project's mode and drop the other with its markers (`{{N}}` = the next section number, `{{DOCS_DIR}}` and `{{GIT_SECTION}}` from `CLAUDE.md`), and propose it as a diff; if the ticket format line in `TICKETS.md` has no `lane:` field, add it in the same diff. If the table exists but has no Resources column, add it in the same diff, with `—` in the existing rows. Wait for a yes.
-3. **Ask once** what the lane owns (paths, or a line; in a workspace, which repos and paths in them), what it never touches, and which resources it holds, unless the arguments say. Check against the table: no path, line or resource owned by two lanes, except a sub-lane's, which are a part of its parent's. A lane name is lowercase letters, digits and dashes.
+3. **Ask once** what the lane owns (paths, or a line; in a workspace, which repos and paths in them), what it never touches, and which resources it holds, unless the arguments say. In a workspace, find each owned repo's canonical path in §Git; if a repo has none (missing, or `TBD`), stop and ask the owner which checkout is canonical, showing that repo's checkouts from `repos.py`, and add the answer to the §Git table in the same diff as the row. Check against the table: no path, line or resource owned by two lanes, except a sub-lane's, which are a part of its parent's. A lane name is lowercase letters, digits and dashes.
 4. **Propose** the row and wait for a yes.
    - Single repo defaults: branch `<branch prefix>-<lane>` (prefix from `CLAUDE.md` §Git), worktree `../<project folder>-<lane>`, resources `—`, notes `.claude/sessions/<lane>.md`.
    - Workspace defaults: branches `<branch prefix>-<lane>` in each owned repo, cut from that repo's integration branch (or the line's) as §Git names it; folder `<lanes folder>/<lane>/` (lanes folder from §Git, default `lanes/`); resources `—`; notes `.claude/sessions/<lane>.md`.
@@ -36,12 +38,12 @@ Pick the mode from the arguments: `add <lane>`, `add <sub> --under <lane>`, `<la
    mkdir -p .claude/sessions && touch .claude/sessions/pending-messages.md
    grep -qxF '.claude/sessions/' .gitignore || echo '.claude/sessions/' >> .gitignore
    ```
-   Workspace: no `git worktree add`. A clone of each owned repo in the lane's folder, on the lane's branch (a local clone shares the repo's objects by hard links, so it is cheap); its `origin` is the repo the lane lands in:
+   Workspace: no `git worktree add`. A clone of each owned repo's canonical checkout in the lane's folder, on the lane's branch (a local clone shares the repo's objects by hard links, so it is cheap); its `origin` is the canonical checkout, where the lane lands:
    ```bash
    mkdir -p "<lanes folder>/<lane>" .claude/sessions && touch .claude/sessions/pending-messages.md
-   # for each owned repo <repo> (its path under the root) and its integration branch <base>:
-   git clone -q --branch "<base>" "<repo>" "<lanes folder>/<lane>/<repo>"
-   git -C "<lanes folder>/<lane>/<repo>" switch -q -c "<branch>"
+   # for each owned repo: <canon> its canonical path from §Git, <base> its integration branch:
+   git clone -q --branch "<base>" "<canon>" "<lanes folder>/<lane>/<canon>"
+   git -C "<lanes folder>/<lane>/<canon>" switch -q -c "<branch>"
    ```
    A lane that owns a line and no paths gets the repos the line spans. If a clone of that repo is already in the folder, don't clone again; just create or switch to the branch.
 
@@ -65,8 +67,8 @@ As `add <lane>`, with these differences. The lead registers it, usually because 
   ```
 - Workspace: branches `<branch prefix>-<lane>-<sub>` in the same repos, cut from the parent's branches; folder `<lanes folder>/<lane>-<sub>/`. Clone from the parent's clones, so the sub-lane lands in its parent first:
   ```bash
-  git clone -q --branch "<parent's branch>" "<lanes folder>/<lane>/<repo>" "<lanes folder>/<lane>-<sub>/<repo>"
-  git -C "<lanes folder>/<lane>-<sub>/<repo>" switch -q -c "<branch>"
+  git clone -q --branch "<parent's branch>" "<lanes folder>/<lane>/<canon>" "<lanes folder>/<lane>-<sub>/<canon>"
+  git -C "<lanes folder>/<lane>-<sub>/<canon>" switch -q -c "<branch>"
   ```
 - Report how to start it (single repo: `cd ../<project folder>-<lane>-<sub> && claude -n <lane>-<sub>`; workspace: `claude -n <lane>-<sub>` at the root; then `/solo-team:senior <lane>/<sub>`), and tell the parent's senior (message, or the pending file) that it has a sub-lane. A sub-lane is started only when it has a ticket.
 
@@ -93,5 +95,13 @@ Show each lane in the table with: running or not (`claude agents` in a terminal 
 
 - Name the session `lead`. Keep the docs and `TICKETS.md`; give lane work `lane: <lane>`, or `lane: <lane>/<sub>` when the parent asks for it.
 - Sub-lanes land through their parent: you land only the parent's branches.
-- When a senior reports a ticket: run the checks on its branch, then land it by the project's git flow (§Git; rebased, no merge commits unless the flow says otherwise), move the ticket to Done, and tell the senior. In a workspace, land per repo: fetch the lane's branch from its clone (`git -C <repo> fetch "<lanes folder>/<lane>/<repo>" "<branch>"`) and land it onto the integration branch §Git names for that repo or line.
+- When a senior reports a ticket: run the checks on its branch, then land it by the project's git flow (§Git; rebased, no merge commits unless the flow says otherwise), move the ticket to Done, and tell the senior. In a workspace, land per repo, into its canonical checkout `C` (§Git), from the lane's clone `L`. Fetch into `FETCH_HEAD`, never into a branch: git refuses to fetch into the branch checked out in `C`, and the lane's branch needs no copy there.
+  ```bash
+  git -C "$C" fetch -q "$L" "<lane branch>" && NEW=$(git -C "$C" rev-parse FETCH_HEAD)
+  git -C "$C" merge-base --is-ancestor "<integration>" "$NEW"    # a fast-forward? if not, ask the lane to rebase on it, then fetch again
+  ```
+  Then move the integration branch to `$NEW` by where it is checked out (`git -C "$C" worktree list --porcelain`):
+  - **checked out in `C`** (or in a worktree of `C`, then run it there): the working tree must be clean (`git -C "$C" status --porcelain` prints nothing; otherwise stop and tell the owner), then `git -C "$C" merge --ff-only "$NEW"`, which moves the branch and updates the files together.
+  - **not checked out**: `git -C "$C" update-ref "refs/heads/<integration>" "$NEW" "$(git -C "$C" rev-parse "<integration>")"`, which refuses if the branch moved meanwhile.
+  If §Git's flow uses merge commits, merge in `C` on the integration branch instead (it must be checked out and clean). Never force.
 - A decision only the owner can make goes to the owner, with options and a default, never decided by a session.

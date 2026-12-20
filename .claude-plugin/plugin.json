@@ -1,6 +1,6 @@
 {
   "name": "solo-team",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Set up any research or engineering project for agent work (CLAUDE.md, PRD, TAD, SECURITY, TICKETS, optional FRONTEND_SPECS, a subagent roster), run sessions as a planner with cheaper subagents, run several sessions as senior engineers in their own lanes that message each other (in one repo, or in a workspace of several repos), advise on research with options, sourced evidence and bias checks (with an optional researcher and co-advisor such as Gemini CLI and Codex, consulted only with your approval), and watch and talk to everyone in a live pixel-art office.",
   "keywords": [
     "agents",

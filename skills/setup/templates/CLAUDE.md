@@ -77,11 +77,11 @@ Never store, log, print or pass as arguments passwords, one-time codes or API ke
 <!-- if workspace -->
 - Mode: workspace
 - This folder is not a repo; it holds the repos below. Every git step runs inside one repo. Lanes folder: `lanes/`.
-- Integration branches (where work lands), per repo or release line; pushes by {{WHO_PUSHES}}:
+- Integration branches (where work lands), per repo or release line; pushes by {{WHO_PUSHES}}. The canonical path is the one checkout of each repo that lanes clone from and land into; other checkouts of the same repo are left alone:
 
-| Repo or line | Integration branch | Remotes (private, public) |
-|---|---|---|
-| {{REPO_PATH}} | {{INTEGRATION_BRANCH}} | {{REMOTES}} |
+| Repo or line | Integration branch | Canonical path | Remotes (private, public) |
+|---|---|---|---|
+| {{REPO}} | {{INTEGRATION_BRANCH}} | {{CANONICAL_PATH}} | {{REMOTES}} |
 
 <!-- end -->
 - One-time setup per clone: `git config core.hooksPath .githooks`.
