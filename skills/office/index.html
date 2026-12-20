@@ -280,6 +280,17 @@ function syncSlots() {
   }
 }
 function runAt(d) { const s = sessionOf(d.sid), id = slots[d.sid] && slots[d.sid][d.slot]; return s && id ? s.runs.find(r => r.id === id) : null; }
+// more sessions than offices: the first MAX_ROOMS get one, the rest are listed on the ticket board
+const moreSessions = () => state ? state.sessions.filter(s => s.sid !== advisorSid).slice(MAX_ROOMS) : [];
+function morePages() {
+  const ms = moreSessions(); if (!ms.length) return [];
+  return [[`+${ms.length} MORE: NO OFFICE FREE`, ...ms.slice(0, 5).map(s => `· ${who(s)}: ${short(stateLine(s), W - who(s).length - 4)}`),
+           ...(ms.length > 5 ? [`· and ${ms.length - 5} more`] : [])]];
+}
+function moreChoices() {
+  return moreSessions().slice(0, 6).map(s => ({ label: `${who(s)}${asksOf(s).length || s.state === "waiting" ? " (waiting)" : ""}`,
+    act: () => openDialog(deskPages({ kind: "senior", sid: s.sid }), choicesFor({ kind: "senior", sid: s.sid })) }));
+}
 function overflow(sid) { const s = sessionOf(sid); return s ? Math.max(0, s.runs.length - SLOTS) : 0; }
 function guest(role) { return (state && state.guests && state.guests[role]) || { kind: "manual", state: "idle", last: null }; }
 function guestWho(role) {
@@ -594,7 +605,10 @@ function interact() {
   if (d) return openDialog(deskPages(d), choicesFor(d));
   const t = map[ty] && map[ty][tx];
   const b = t === "B" && spots.find(b => tx >= b.x && tx < b.x + b.w);
-  if (b && b.kind === "tickets") return openDialog(ticketPages(), state && state.tickets ? [{ label: "Assign a ticket", act: () => assignChoices(null) }, CLOSE] : null);
+  if (b && b.kind === "tickets") {
+    const c = [...moreChoices(), ...(state && state.tickets ? [{ label: "Assign a ticket", act: () => assignChoices(null) }] : [])];
+    return openDialog([...morePages(), ...ticketPages()], c.length ? [...c, CLOSE] : null);
+  }
   if (b && b.kind === "research") return openDialog(researchPages());
   if (b && b.kind === "hire") return openDialog(hirePages());
   if (t === "M") return openDialog(mailPages());
@@ -653,7 +667,7 @@ function resultPages(r, title) {
 }
 function ticketPages() {
   const t = state && state.tickets;
-  if (!t) return [["The ticket board is empty.", "No docs/TICKETS.md in this project yet."]];
+  if (!t) return [["The ticket board is empty.", "No TICKETS.md in this project yet."]];
   const pages = [];
   for (const sec of ["Now", "Next", "Blocked", "Done"]) {
     const items = t[sec] || [];
@@ -914,6 +928,7 @@ function insideOverlay(now, small) {
     else if (s === "blocked") bubble("✗ blocked", cxw, top, STATE_COL.blocked);
   }
   const n = pendingCount(); if (n) plate(`${n} waiting`, (LX + 18.5) * T, (BOARD_Y + 1) * T, "#f6ad55", small);
+  const more = moreSessions().length; if (more) plate(`+${more} more`, (LX + 4) * T, BOARD_Y * T - 12, "#f6ad55", small);   // on the ticket board
   coffeeBubble((LX + 21.5) * T, BOARD_Y * T - 8, now);
   for (const role of Object.keys(SPOTS)) {
     const sp = SPOTS[role], m = guestMood(role, now);
@@ -942,9 +957,12 @@ function drawOverlay(now) {
   cx.fillText(offline ? "● office server stopped" : scene === "out" ? `● live · ${nsAll} session${nsAll === 1 ? "" : "s"} in all` : state && state.recording ? `● live · ${ns} session${ns === 1 ? "" : "s"}` : "● not recording: no .claude/office/", 18, 14 + hs * 1.2);
   // alert banner when someone waits
   const waiting = desks.filter(d => d.kind === "senior" && deskState(d).state === "waiting");
-  if (waiting.length) {
+  const moreWaiting = scene === "in" ? moreSessions().filter(s => s.state === "waiting" || asksOf(s).length).length : 0;
+  if (waiting.length || moreWaiting) {
     const asking = waiting.filter(d => asksOf(sessionOf(d.sid)).length);
-    const msg = asking.length ? `! ${asking.map(deskLabel).join(", ")} ask${asking.length > 1 ? "" : "s"} your permission: walk over to answer` : `! ${waiting.map(deskLabel).join(", ")} need${waiting.length > 1 ? "" : "s"} you`;
+    const more = moreWaiting ? `${moreWaiting} without an office need${moreWaiting > 1 ? "" : "s"} you: see the ticket board` : "";
+    const msg = "! " + [asking.length ? `${asking.map(deskLabel).join(", ")} ask${asking.length > 1 ? "" : "s"} your permission: walk over to answer`
+                      : waiting.length ? `${waiting.map(deskLabel).join(", ")} need${waiting.length > 1 ? "" : "s"} you` : "", more].filter(Boolean).join(" · ");
     cx.font = `700 ${hs}px ${FONT}`; const w = Math.min(cv.width - 16, cx.measureText(msg).width + 28);
     cx.fillStyle = Math.floor(now / 500) % 2 ? "#f6ad55" : "#e0913a"; cx.fillRect(cv.width - w - 8, 8, w, hs * 1.9);
     cx.fillStyle = "#22242c"; cx.fillText(msg, cv.width - w + 6, 8 + hs * 0.45);

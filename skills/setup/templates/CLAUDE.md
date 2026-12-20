@@ -69,9 +69,21 @@ Never store, log, print or pass as arguments passwords, one-time codes or API ke
 
 - Branch per ticket `{{BRANCH_PREFIX}}-<id>-<slug>`; commits in imperative mood with the ticket id: `{{TICKET_PREFIX}}-012: short summary`. Doc-only changes in their own `Docs: …` commit.
 - Never force-push, rewrite history or delete branches. Push only when the owner says so.
+<!-- if repo -->
 <!-- note: keep ONE of the two flows below. -->
 - Flow: work on the branch → review the diff in a pull request → CI green → merge to `main`.
 - Flow: work and verify in the staging repo (`{{STAGING_REPO}}`): branch, pull request, CI, smoke test. Then confirm the production repo and branch (`{{PRODUCTION_REPO}}`), promote exactly the commits verified in staging, and verify the live result. Nothing goes to production without the owner's approval.
+<!-- end -->
+<!-- if workspace -->
+- Mode: workspace
+- This folder is not a repo; it holds the repos below. Every git step runs inside one repo. Lanes folder: `lanes/`.
+- Integration branches (where work lands), per repo or release line; pushes by {{WHO_PUSHES}}:
+
+| Repo or line | Integration branch | Remotes (private, public) |
+|---|---|---|
+| {{REPO_PATH}} | {{INTEGRATION_BRANCH}} | {{REMOTES}} |
+
+<!-- end -->
 - One-time setup per clone: `git config core.hooksPath .githooks`.
 
 ## 9. Docs rules

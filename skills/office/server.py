@@ -5,7 +5,7 @@ One server for all projects on the map: the projects listed in the registry
 (~/.claude/solo-team/offices.json) that still have a .claude/office/ folder. Serves index.html,
 /campus (the buildings outside) and /state?p=<id> (one project's office) on 127.0.0.1. State is rebuilt from
 .claude/office/events.jsonl (written by the plugin's hooks, for every session of the project,
-worktrees included), the roster in .claude/agents/*.md, docs/TICKETS.md, docs/RESEARCH_MAP.md,
+worktrees included), the roster in .claude/agents/*.md, TICKETS.md and RESEARCH_MAP.md (in docs/, else at the root),
 docs/research/neon/ and .claude/sessions/pending-messages.md. Standard library only.
 
 POST /say (a message to a session) and /decide (Allow/Deny) take the user's input from the page and leave it in
@@ -104,10 +104,16 @@ def roster(root):
     return agents
 
 
+def doc_path(root, name):
+    """A project doc: docs/<name>, else <name> at the root (a workspace may keep them there)."""
+    p = os.path.join(root, "docs", name)
+    return p if os.path.isfile(p) else os.path.join(root, name)
+
+
 def tickets(root):
-    """Ticket titles per section of docs/TICKETS.md: Now, Next, Blocked, Done (first 6 each), with their lane in brackets."""
+    """Ticket titles per section of TICKETS.md: Now, Next, Blocked, Done (first 6 each), with their lane in brackets."""
     try:
-        text = open(os.path.join(root, "docs", "TICKETS.md"), encoding="utf-8").read()
+        text = open(doc_path(root, "TICKETS.md"), encoding="utf-8").read()
     except OSError:
         return None
     out, cur = {}, None
@@ -128,9 +134,9 @@ def tickets(root):
 
 
 def research(root):
-    """Stages and top open questions of docs/RESEARCH_MAP.md, if the project has one."""
+    """Stages and top open questions of RESEARCH_MAP.md, if the project has one."""
     try:
-        text = open(os.path.join(root, "docs", "RESEARCH_MAP.md"), encoding="utf-8").read()
+        text = open(doc_path(root, "RESEARCH_MAP.md"), encoding="utf-8").read()
     except OSError:
         return None
     stages = [re.sub(r"\s+", " ", m.group(1))[:90] for m in re.finditer(r"^###\s+(S\d+.*)$", text, re.M)]

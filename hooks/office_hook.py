@@ -2,7 +2,8 @@
 """solo-team office hook: records agent activity and delivers what the user does in the office.
 
 Runs on Claude Code hook events, only in projects with a .claude/office/ folder. Sessions in a git
-worktree of the project (senior lanes) use the main checkout's office, so all sessions show in one place.
+worktree of the project (senior lanes) use the main checkout's office, and in a workspace (a folder of several
+repos, not itself a repo) a session below the root uses the first office found walking up, so all sessions show in one place.
 - Records one short JSON line per event to .claude/office/events.jsonl.
 - Delivers messages the office left in .claude/office/inbox/ for a session (never to its subagents, which
   take their work from the session): at the session's next PostToolUse, its Stop (block, so it continues),
@@ -36,7 +37,8 @@ def git(root, *args):
 
 
 def find_office(root):
-    """The project's office folder, or None. A git worktree (its .git is a file) uses the main checkout's."""
+    """The project's office folder, or None. A git worktree (its .git is a file) uses the main checkout's;
+    otherwise (a workspace) the first .claude/office/ walking up the parent folders, stopping at the home folder."""
     office = os.path.join(root, ".claude", "office")
     if os.path.isdir(office):
         return office
@@ -46,6 +48,12 @@ def find_office(root):
             office = os.path.join(os.path.dirname(common), ".claude", "office")
             if os.path.isdir(office):
                 return office
+    home, d = os.path.realpath(os.path.expanduser("~")), os.path.realpath(root)
+    while d != home and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+        office = os.path.join(d, ".claude", "office")
+        if d != home and os.path.isdir(office):
+            return office
     return None
 
 
@@ -225,8 +233,9 @@ def main():
         row["aid"] = aid
     else:
         row["dir"] = os.path.basename(os.path.abspath(root))[:60]
-        if ev in ("SessionStart", "UserPromptSubmit"):
-            row["branch"] = git(root, "rev-parse", "--abbrev-ref", "HEAD")[:60]
+        if ev in ("SessionStart", "UserPromptSubmit"):          # no branch when the project root isn't a repo (a workspace)
+            proj = os.path.dirname(os.path.dirname(office))
+            row["branch"] = git(root, "rev-parse", "--abbrev-ref", "HEAD")[:60] if git(proj, "rev-parse", "--git-dir") else ""
         if ev == "UserPromptSubmit":
             m = LANE_RE.match(str(data.get("prompt", "")))
             if m:

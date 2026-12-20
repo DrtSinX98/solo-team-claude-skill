@@ -35,6 +35,11 @@ def project_root():
             return root, os.path.dirname(common)
     except (OSError, subprocess.SubprocessError):
         pass
+    home, d = os.path.realpath(os.path.expanduser("~")), os.path.realpath(root)   # a workspace: walk up to the root's config
+    while not os.path.isfile(os.path.join(d, ".claude", "guests.json")) and d != home and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+        if d != home and os.path.isfile(os.path.join(d, ".claude", "guests.json")):
+            return root, d
     return root, root
 
 

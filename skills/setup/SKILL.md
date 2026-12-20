@@ -28,13 +28,15 @@ Read what exists, without changing anything:
 
 An empty folder is a new project; anything else is an existing one.
 
+**A workspace** is a folder of several git repos rather than one repo: `git rev-parse --git-dir` fails at the folder, but repos sit in it, directly or a level down (`find . -mindepth 2 -maxdepth 3 -name .git -prune`). List each repo with its remotes and branches. In a workspace, `CLAUDE.md`, the docs and `.claude/` go at the root, every session starts there, and every git step is per repo.
+
 ## 2. Ask once
 
 Ask everything you can't infer in **one** round, with a recommended default for each. Use `AskUserQuestion` when it's available (at most 4 questions), otherwise one plain message. Skip what the arguments or the repo already answer.
 
 1. **Type**: research (a question to answer, experiments, data, papers) / engineering (a product or tool to ship) / both.
 2. **Interface**: does it have a UI? If yes, add `FRONTEND_SPECS.md` and the `ui-reviewer` agent.
-3. **Git flow**: one repo (branch → review → main) / staging and production repos (work and verify in staging, then promote the verified commits).
+3. **Git flow**: one repo (branch → review → main) / staging and production repos (work and verify in staging, then promote the verified commits). In a workspace, ask instead, per group of repos that share a flow: the integration branch of each repo (or of each release line, if the project keeps several lines across repos), who pushes, and the private and public remotes if any.
 4. **Sensitive parts** (multi-select): secrets or API keys / personal or confidential data / remote compute (HPC, cloud) / none.
 
 Then, in plain text if not yet known: the one-line goal, the stack, the test and lint commands, and who the owner is (name or role, as they want it written).
@@ -56,15 +58,15 @@ For an **existing project**, list the files you will create and the diffs you wi
 | `.claude/agents/ui-reviewer.md` | `agents/ui-reviewer.md` | the project has a UI |
 | `.claude/agents/researcher.md`, `report-writer.md` | `agents/researcher.md`, `agents/report-writer.md` | research or both |
 | `.claude/settings.json` | `settings.json` | always (if the file exists, merge the two `env` keys and the `permissions.ask` rule into it as a proposed diff) |
-| `.claude/office/` (empty folder) and a `.claude/office/` line in `.gitignore` | — | always: opts the project into the office's activity recording (`/solo-team:office`), and puts it on the office map: `python3 "${CLAUDE_SKILL_DIR}/../office/server.py" --register "$PWD"` |
-| `.githooks/pre-commit` | `pre-commit` | the user wants it (default yes when secrets are involved) |
+| `.claude/office/` (empty folder) and a `.claude/office/` line in `.gitignore` | — | always: opts the project into the office's activity recording (`/solo-team:office`), and puts it on the office map: `python3 "${CLAUDE_SKILL_DIR}/../office/server.py" --register "$PWD"`. In a workspace, no `.gitignore` line: the root isn't a repo |
+| `.githooks/pre-commit` | `pre-commit` | the user wants it (default yes when secrets are involved); in a workspace, in each repo the user names |
 
-If the project keeps docs elsewhere (an existing `docs/` layout, a sub-package with its own docs), use that location and change every path in `CLAUDE.md` and the agent files to match.
+If the project keeps docs elsewhere (an existing `docs/` layout, a sub-package with its own docs), use that location and change every path in `CLAUDE.md` and the agent files to match. A workspace that already keeps `TICKETS.md` or notes at the root keeps them there, the same way; say so in the report.
 
 **How to fill a template:**
 - `{{PLACEHOLDER}}` → the project's value, or `TBD (owner)`.
 - Defaults when the user gives none: `{{DOCS_DIR}}` = `docs`; `{{TICKET_PREFIX}}` = 3–4 capital letters from the project name; `{{BRANCH_PREFIX}}` = the ticket prefix in lower case; `{{DATE}}` = today.
-- Blocks between `<!-- if research -->` … `<!-- end -->`, `<!-- if engineering -->` … `<!-- end -->` and `<!-- if ui -->` … `<!-- end -->`: keep the block when it applies (both research and engineering blocks for "both"), delete it otherwise, and always delete the markers themselves (a marker on its own line goes with its line, so tables stay unbroken).
+- Blocks between `<!-- if research -->` … `<!-- end -->`, `<!-- if engineering -->` … `<!-- end -->`, `<!-- if ui -->` … `<!-- end -->`, `<!-- if repo -->` … `<!-- end -->` and `<!-- if workspace -->` … `<!-- end -->`: keep the block when it applies (both research and engineering blocks for "both"), delete it otherwise, and always delete the markers themselves (a marker on its own line goes with its line, so tables stay unbroken).
 - `<!-- note: … -->` lines are instructions to you: follow them, then delete them.
 - Numbered sections stay numbered after deletions (renumber), because `CLAUDE.md` and tickets refer to sections by number.
 
@@ -91,7 +93,7 @@ Also check by reading: every path named in `CLAUDE.md` exists or is created by t
 
 Keep it short:
 
-1. **Files written**, and diffs proposed and still waiting for a yes.
+1. **Files written**, and diffs proposed and still waiting for a yes. For a workspace, say so, and where the docs went if not `docs/`.
 2. **Open items**: every `TBD (owner)` with its file and section.
 3. **One-time steps** for the user: the `git config core.hooksPath` line; installing ponytail if it isn't (`/plugin marketplace add DietrichGebert/ponytail`, then `/plugin install ponytail@ponytail`); installing a UI skill if the `ui-reviewer` needs one.
 4. **Watching the agents**: `/solo-team:office` opens the live office in the browser. **Parallel sessions**: `/solo-team:senior add <lane>` gives a senior session its own lane.
