@@ -5,9 +5,10 @@
 
 Finds repos up to --depth levels below ROOT, not descending into a repo once found, and skipping
 folders that aren't source: the lanes folder, build output, caches and hidden folders. If ROOT (or a
-folder right under it) holds a repo-tool checkout (.repo/manifest.xml) or a manifest repo (default.xml
-or *.xml listing <project> entries), its project list comes first; repos found on disk outside it are
-listed after it. Checkouts of the same repo (same remote, or a clone of another checkout here) are
+folder right under it) holds a repo-tool checkout (.repo/manifest.xml), or the workspace holds a manifest
+repo (default.xml, else one *.xml listing <project> entries; its other *.xml files are pinned snapshots,
+not read), its project list comes first, with paths from the manifest repo's parent folder (where
+`repo init` lays the tree out), else from the root. Repos found on disk outside it are listed after it. Checkouts of the same repo (same remote, or a clone of another checkout here) are
 grouped, so the owner can name one canonical path per repo. Reads only; standard library only.
 """
 import argparse
@@ -93,28 +94,47 @@ def parse_manifest(path, seen=None, incdir=None):
     return projects, remotes, default
 
 
+def is_manifest(f):
+    try:
+        t = ET.parse(f).getroot()
+    except (OSError, ET.ParseError):
+        return False
+    return t.tag == "manifest" and (t.find("project") is not None or t.find("include") is not None)
+
+
+def included(f, seen=None):
+    """The files a manifest pulls in through <include>, recursively (same folder)."""
+    seen = seen if seen is not None else set()
+    try:
+        for el in ET.parse(f).getroot().iter("include"):
+            g = os.path.realpath(os.path.join(os.path.dirname(f), el.get("name", "")))
+            if el.get("name") and g not in seen:
+                seen.add(g)
+                included(g, seen)
+    except (OSError, ET.ParseError):
+        pass
+    return seen
+
+
 def find_manifests(root, repos):
-    """(manifest file, base folder its paths are relative to, label) for repo-tool checkouts and manifest repos."""
+    """(manifest file, folders its paths are relative to (first that has the path wins), label, pinned files)
+    for repo-tool checkouts and manifest repos. A manifest repo's other manifests are pinned snapshots."""
     found = []
     for base in [root] + [e.path for e in sorted(os.scandir(root), key=lambda e: e.name)
                           if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")]:
         for f in (os.path.join(base, ".repo", "manifest.xml"), os.path.join(base, ".repo", "manifests", "default.xml")):
             if os.path.isfile(f):
-                found.append((f, base, os.path.relpath(f, root)))
+                found.append((f, [base], os.path.relpath(f, root), []))
                 break
-    for r in repos:                                   # a manifest repo: an xml manifest at its top level
-        if r.count(os.sep) > 1:
-            continue
+    for r in repos:                                   # a manifest repo, anywhere: an xml manifest at its top level
         top = os.path.join(root, r)
-        files = [os.path.join(top, "default.xml")] if os.path.isfile(os.path.join(top, "default.xml")) else sorted(glob.glob(os.path.join(top, "*.xml")))
-        for f in files:
-            try:
-                t = ET.parse(f).getroot()
-            except (OSError, ET.ParseError):
-                continue
-            if t.tag == "manifest" and t.find("project") is not None:
-                found.append((f, root, os.path.relpath(f, root)))
-                break
+        xmls = [f for f in sorted(glob.glob(os.path.join(top, "*.xml"))) if is_manifest(f)]
+        if not xmls:
+            continue
+        main = os.path.join(top, "default.xml") if os.path.join(top, "default.xml") in xmls else xmls[0]
+        parent = os.path.dirname(top)
+        found.append((main, [parent] + ([root] if parent != root else []), os.path.relpath(main, root),
+                      [os.path.relpath(f, root) for f in xmls if f != main and os.path.realpath(f) not in included(main)]))
     return found
 
 
@@ -150,11 +170,12 @@ def main():
 
     manifests = find_manifests(root, on_disk)
     listed, man_info = {}, []
-    for f, base, label in manifests:
+    for f, bases, label, pinned in manifests:
         repo_tool = os.path.basename(os.path.dirname(f)) == ".repo"     # .repo/manifest.xml includes from .repo/manifests/
         projects = parse_manifest(f, incdir=os.path.join(os.path.dirname(f), "manifests") if repo_tool else None)[0]
-        man_info.append({"file": label, "base": os.path.relpath(base, root), "projects": len(projects)})
-        for p in projects:
+        man_info.append({"file": label, "base": os.path.relpath(bases[0], root), "projects": len(projects), "pinned": pinned})
+        for p in projects:          # the first base where the path exists; if none has it, the first base (reported missing)
+            base = next((b for b in bases if is_repo(os.path.join(b, p["path"]))), bases[0])
             rel = os.path.normpath(os.path.relpath(os.path.join(base, p["path"]), root))
             listed.setdefault(rel, p)
 
@@ -172,7 +193,7 @@ def main():
             r["branch"] = git(full, "symbolic-ref", "-q", "--short", "HEAD") or "(detached)"
         else:
             r["branch"] = ""
-        r["manifest_repo"] = any(m["file"].startswith(r["path"] + os.sep) and m["base"] == "." for m in man_info)
+        r["manifest_repo"] = any(m["file"].startswith(r["path"] + os.sep) for m in man_info)
 
     # the same repo checked out more than once: same remote, or a clone of another checkout in this workspace
     by_real = {os.path.realpath(os.path.join(root, r["path"])): r for r in repos.values() if r["present"]}
@@ -197,7 +218,8 @@ def main():
         print(json.dumps({"root": root, "manifests": man_info, "repos": ordered, "same_repo": dups}, indent=1))
         return
     if man_info:
-        print("Manifest: " + "; ".join(f"{m['file']} ({m['projects']} projects, paths from {m['base']}/)" for m in man_info))
+        print("Manifest: " + "; ".join(f"{m['file']} ({m['projects']} projects, paths from {m['base']}/)"
+                                       + (f", pinned snapshots not read: {', '.join(m['pinned'])}" if m["pinned"] else "") for m in man_info))
     else:
         print(f"No manifest; repos found on disk up to {a.depth} levels down.")
     w = max([len(r["path"]) for r in ordered] + [4])
