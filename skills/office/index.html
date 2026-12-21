@@ -13,7 +13,7 @@
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk, T to send a message, + and − to zoom, M for the world map"></canvas>
+<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk, T to send a message, + and − to zoom, M for the world map; click on yourself to choose your character"></canvas>
 <input id="say" maxlength="1000" autocomplete="off" aria-label="Message: Enter sends, Esc cancels">
 <script>
 "use strict";
@@ -92,7 +92,6 @@ function drawSprite(g, rows, x, y, pal, flip, legShift) {
 }
 function palette(name, kind) {
   const h = hash(name);
-  if (kind === "player") return { h: "#2b2b33", s: "#f1c9a5", e: "#2a2230", c: "#e0603a", p: "#3c4257", b: "#22242c", r: "#2f8f8a" };
   if (kind === "senior") return { h: HAIRS[h % HAIRS.length], s: "#f1c9a5", e: "#2a2230", c: "#2f3442", p: "#3c4257", b: "#22242c", t: SHIRTS[h % SHIRTS.length] };
   return { h: HAIRS[h % HAIRS.length], s: "#f1c9a5", e: "#2a2230", c: SHIRTS[h % SHIRTS.length], p: "#3c4257", b: "#22242c" };
 }
@@ -339,6 +338,13 @@ const DIRS = { ArrowUp: "up", w: "up", W: "up", ArrowDown: "down", s: "down", S:
 addEventListener("keydown", e => {
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
   if (document.activeElement === sayBox) return;
+  if (chooser) {                       // picking a character: arrows move, Enter picks, Esc cancels
+    const n = CHARACTERS.length, d = { ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1, ArrowUp: -4, w: -4, W: -4, ArrowDown: 4, s: 4, S: 4 }[e.key];
+    if (d) chooser.sel = (chooser.sel + d + n) % n;
+    else if (e.key === "Enter" || e.key === " " || e.key === "e" || e.key === "E") choose(chooser.sel);
+    else if (e.key === "Escape") chooser = null;
+    return;
+  }
   if (dialog) {
     if (e.key === "Escape") dialog = null;
     else if (dialog.mode === "choose" && (e.key === "ArrowUp" || e.key === "w" || e.key === "W")) dialog.sel = (dialog.sel + dialog.choices.length - 1) % dialog.choices.length;
@@ -363,8 +369,15 @@ cv.addEventListener("wheel", e => {
 }, { passive: false });
 cv.addEventListener("click", e => {   // the zoom and map buttons
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
+  if (chooser) {
+    const i = chooserTiles().findIndex(t => x >= t.x && x <= t.x + t.w && y >= t.y && y <= t.y + t.h);
+    if (i >= 0) choose(i);
+    return;
+  }
   const b = zoomButtons().find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-  if (b && !dialog && (!fullMap || b.act === toggleMap)) b.act();
+  if (b && !dialog && (!fullMap || b.act === toggleMap)) return b.act();
+  const wx0 = x / Z + cam.x, wy0 = y / Z + cam.y;         // on yourself: choose your character
+  if (!dialog && !fullMap && wx0 >= player.px && wx0 <= player.px + T && wy0 >= player.py - 4 && wy0 <= player.py + T) openChooser();
 });
 addEventListener("blur", () => keys.clear());
 
@@ -881,21 +894,120 @@ function drawCoAdvisor(g, now) { // the co-advisor: an original round amber crea
   if (m.sleep || blink) { g.fillRect(X + 5, Y + 8, 2, 1); g.fillRect(X + 9, Y + 8, 2, 1); }
   else { g.fillRect(X + 6, Y + 7, 1, 2); g.fillRect(X + 9, Y + 7, 1, 2); }
 }
+// ---------- you: a character of your choice (click on yourself), kept in this browser ----------
+// Each is the shared body sprite in its own colours plus its own extras, so all of them walk and face every way.
+// side(c, w): a column range in the right-facing side view, mirrored when facing left.
+const SKIN = "#f1c9a5", INK = "#1f1f24";
+const CHARACTERS = [
+  { id: "guy", name: "Guy", pal: { h: "#2b2b33", s: SKIN, e: "#2a2230", c: "#e0603a", p: "#3c4257", b: "#22242c" },
+    extra(r, d) { r(3, -1, 6, 2, "#2f8f8a"); if (d === "down") r(4, 1, 4, 1, "#2f8f8a"); else if (d !== "up") r(7, 1, 4, 1, "#2f8f8a"); } },
+  { id: "girl", name: "Girl", pal: { h: "#7a4b2a", s: SKIN, e: "#2a2230", c: "#b066d6", p: "#b066d6", b: "#5a3a5e" },
+    extra(r, d) {
+      const H = "#7a4b2a";
+      if (d === "down") { r(2, 1, 1, 7, H); r(9, 1, 1, 7, H); } else if (d === "up") r(3, 5, 6, 3, H); else r(2, 1, 2, 7, H);
+      r(d === "up" ? 3 : 7, -1, 3, 2, "#e76f9a");                                          // a bow
+      if (d === "down" || d === "up") r(2, 10, 8, 1, "#b066d6"); else r(3, 10, 6, 1, "#b066d6");   // the dress
+    } },
+  { id: "dragon", name: "Dragon", pal: { h: "#2f6f3a", s: "#5fb36a", e: "#f6e05e", c: "#4f9a58", p: "#4f9a58", b: "#2f6f3a" },
+    extra(r, d) {
+      const HORN = "#f4efe6", WING = "#2f6f3a", BELLY = "#a6d98a";
+      if (d === "down" || d === "up") { r(3, -2, 1, 2, HORN); r(8, -2, 1, 2, HORN); } else { r(4, -2, 1, 2, HORN); r(7, -2, 1, 2, HORN); }
+      if (d === "down") { r(0, 6, 2, 3, WING); r(10, 6, 2, 3, WING); r(4, 7, 4, 3, BELLY); r(10, 11, 2, 1, "#4f9a58"); }
+      else if (d === "up") { r(0, 5, 3, 4, WING); r(9, 5, 3, 4, WING); r(5, 10, 2, 3, "#4f9a58"); }
+      else { r(1, 5, 3, 3, WING); r(0, 9, 3, 2, "#4f9a58"); r(8, 7, 2, 2, BELLY); }
+    } },
+  { id: "cyborg", name: "Cyborg", pal: { h: "#4a5262", s: "#b8c0cc", e: "#e5484d", c: "#2f3442", p: "#4a5262", b: "#22242c" },
+    extra(r, d) {
+      r(6, -2, 1, 2, "#8a8f99"); r(6, -3, 1, 1, "#e5484d");                                // an antenna
+      if (d === "down") { r(3, 3, 6, 1, "#22242c"); r(7, 3, 1, 1, "#e5484d"); r(5, 7, 2, 1, "#3aa6c9"); r(1, 8, 1, 1, "#3aa6c9"); }
+      else if (d !== "up") { r(5, 3, 5, 1, "#22242c"); r(8, 3, 1, 1, "#e5484d"); r(5, 8, 1, 1, "#3aa6c9"); }
+      else r(4, 7, 4, 1, "#3aa6c9");
+    } },
+  { id: "pirate", name: "Pirate", pal: { h: "#3b2a20", s: SKIN, e: "#2a2230", c: "#b8322e", p: "#2f3442", b: "#3b2a20" },
+    extra(r, d) {
+      r(2, -1, 8, 2, INK); r(4, -2, 4, 1, INK);                                             // a tricorn
+      if (d !== "up") r(d === "down" ? 5 : 6, -1, 2, 1, "#fffdf6");
+      if (d === "down") { r(3, 2, 6, 1, INK); r(7, 3, 1, 1, INK); r(4, 5, 4, 1, "#3b2a20"); r(2, 8, 8, 1, "#fffdf6"); }
+      else if (d !== "up") { r(5, 2, 5, 1, INK); r(8, 3, 1, 1, INK); r(6, 5, 4, 1, "#3b2a20"); r(3, 8, 6, 1, "#fffdf6"); }
+      else r(2, 8, 8, 1, "#fffdf6");
+    } },
+  { id: "ninja", name: "Ninja", pal: { h: INK, s: INK, e: "#2a2230", c: "#2a2d38", p: "#2a2d38", b: INK },
+    extra(r, d) {
+      if (d === "down") { r(3, 3, 6, 1, SKIN); r(4, 3, 1, 1, "#2a2230"); r(7, 3, 1, 1, "#2a2230"); }
+      else if (d !== "up") { r(5, 3, 5, 1, SKIN); r(8, 3, 1, 1, "#2a2230"); }
+      r(3, 1, 6, 1, "#e5484d");                                                            // the headband, its ends behind
+      if (d === "up") { r(5, 2, 2, 2, "#e5484d"); } else if (d !== "down") { r(1, 1, 2, 1, "#e5484d"); r(0, 2, 2, 1, "#e5484d"); }
+      r(2, 9, 8, 1, "#4a5262");
+    } },
+  { id: "santa", name: "Santa", pal: { h: "#fffdf6", s: SKIN, e: "#2a2230", c: "#c53030", p: "#c53030", b: INK },
+    extra(r, d) {
+      const W = "#fffdf6";
+      r(3, -2, 6, 2, "#c53030"); r(2, 0, 8, 1, W);                                          // the hat, its bobble behind
+      if (d === "down") { r(9, -2, 2, 2, W); r(3, 4, 6, 3, W); r(2, 9, 8, 1, INK); r(5, 9, 2, 1, "#f6e05e"); }
+      else if (d === "up") { r(5, -3, 2, 1, W); r(2, 9, 8, 1, INK); }
+      else { r(1, -2, 2, 2, W); r(5, 4, 5, 3, W); r(3, 9, 6, 1, INK); r(7, 9, 1, 1, "#f6e05e"); }
+    } },
+  { id: "god", name: "God", pal: { h: "#6b4530", s: SKIN, e: "#2a2230", c: "#f2efe6", p: "#f2efe6", b: "#8a5a3a" },
+    extra(r, d) {
+      const H = "#6b4530", SASH = "#9b2c2c";
+      r(3, -2, 6, 1, "rgba(246,224,94,0.75)");                                             // a faint halo
+      if (d === "down") { r(2, 1, 1, 6, H); r(9, 1, 1, 6, H); r(4, 5, 4, 2, H); r(3, 7, 1, 1, SASH); r(4, 8, 1, 1, SASH); r(5, 9, 1, 1, SASH); }
+      else if (d === "up") r(3, 5, 6, 3, H);
+      else { r(2, 1, 2, 6, H); r(6, 5, 4, 2, H); r(4, 8, 5, 1, SASH); }
+      if (d === "down" || d === "up") r(3, 10, 6, 2, "#f2efe6"); else r(4, 10, 4, 2, "#f2efe6");   // the robe to the ankles
+    } },
+];
+let avatar = "guy";
+try { const a = localStorage.getItem("office.character"), id = a === "jesus" ? "god" : a; if (CHARACTERS.some(c => c.id === id)) avatar = id; } catch (e) {}
+function setAvatar(id) { avatar = id; try { localStorage.setItem("office.character", id); } catch (e) {} }
+function drawCharacter(g, id, X, Y, dir, walk, rows) {   // the body, then the extras on top, facing dir
+  const ch = CHARACTERS.find(c => c.id === id) || CHARACTERS[0], flip = dir === "left";
+  drawSprite(g, rows || (dir === "up" ? BODY_BACK : dir === "down" ? BODY_FRONT : BODY_SIDE), X, Y, ch.pal, flip, walk);
+  ch.extra((c, r, w, h, col) => { g.fillStyle = col; g.fillRect(flip ? X + 12 - c - w : X + c, Y + r, w, h); }, dir);
+}
 function drawPlayer(g) {
-  const pal = palette("you", "player"), X = Math.round(player.px) + 2, Y = Math.round(player.py) + 1;
+  const X = Math.round(player.px) + 2, Y = Math.round(player.py) + 1;
   if (!player.moving && map[player.y] && map[player.y][player.x] === "Y") {   // seated at the round table, back to us
-    drawSprite(g, BODY_BACK.slice(0, 10), X, Y + 2, pal, false, 0);
-    g.fillStyle = pal.r; g.fillRect(X + 3, Y + 1, 6, 2);
+    drawCharacter(g, avatar, X, Y + 2, "up", 0, BODY_BACK.slice(0, 10));
     g.fillStyle = "#e0603a"; g.fillRect(X - 1, Y + 10, 14, 4);                  // the chair's back in front of you
     return;
   }
   const walk = player.moving ? (player.step % 2 ? 1 : -1) : 0;
-  const rows = player.dir === "up" ? BODY_BACK : player.dir === "down" ? BODY_FRONT : BODY_SIDE;
   g.fillStyle = "rgba(0,0,0,0.18)"; g.fillRect(X + 2, Y + 13, 8, 2);
-  drawSprite(g, rows, X, Y, pal, player.dir === "left", walk);
-  g.fillStyle = pal.r; g.fillRect(X + 3, Y - 1, 6, 2);           // cap
-  if (player.dir !== "up") { const cx0 = player.dir === "left" ? X + 1 : player.dir === "right" ? X + 7 : X + 4; g.fillRect(cx0, Y + 1, 4, 1); }
+  drawCharacter(g, avatar, X, Y, player.dir, walk);
 }
+// the chooser: a card of all of them, opened by clicking on yourself
+let chooser = null;
+function chooserTiles() {
+  const k = Math.max(3, S * 2), tw = 16 * k, th = 23 * k, gap = Math.round(k * 2), cols = 4;
+  const w = cols * tw + (cols - 1) * gap, h = 2 * th + gap, x0 = Math.round((cv.width - w) / 2), y0 = Math.round((cv.height - h) / 2 + k * 3);
+  return CHARACTERS.map((c, i) => ({ c, k, x: x0 + (i % cols) * (tw + gap), y: y0 + Math.floor(i / cols) * (th + gap), w: tw, h: th }));
+}
+function drawChooser(now) {
+  const ts = chooserTiles(), hs = Math.max(11, Math.round(S * 3.6)), k = ts[0].k;
+  const x0 = ts[0].x - k * 4, y0 = ts[0].y - k * 9, x1 = ts[3].x + ts[3].w + k * 4, y1 = ts[7].y + ts[7].h + k * 6;
+  cx.fillStyle = "rgba(14,15,20,0.6)"; cx.fillRect(0, 0, cv.width, cv.height);
+  cx.fillStyle = "#fffdf6"; cx.strokeStyle = "#2a2d38"; cx.lineWidth = Math.max(3, S); roundRect(x0, y0, x1 - x0, y1 - y0, 10); cx.fill(); cx.stroke();
+  cx.fillStyle = "#22242c"; cx.font = `700 ${hs * 1.15}px ${FONT}`; cx.textAlign = "center"; cx.textBaseline = "top";
+  cx.fillText("Choose your character", (x0 + x1) / 2, y0 + k * 2.5);
+  const dirs = ["down", "right", "up", "left"], dir = dirs[Math.floor(now / 900) % 4], walk = Math.floor(now / 180) % 2 ? 1 : -1;
+  ts.forEach((t, i) => {
+    const on = i === chooser.sel, mine = t.c.id === avatar;
+    cx.fillStyle = on ? "#ffe7a3" : "#f0ebe0"; roundRect(t.x, t.y, t.w, t.h, 8); cx.fill();
+    if (on) { cx.strokeStyle = "#e0913a"; cx.lineWidth = 3; cx.stroke(); }
+    tmp.width = 16; tmp.height = 18; const tg = tmp.getContext("2d"); tg.clearRect(0, 0, 16, 18);
+    drawCharacter(tg, t.c.id, 2, 4, on ? dir : "down", on ? walk : 0);
+    cx.imageSmoothingEnabled = false; cx.drawImage(tmp, t.x, t.y + k, 16 * k, 18 * k);
+    cx.fillStyle = "#22242c"; cx.font = `${on || mine ? 700 : 600} ${Math.round(hs * 0.9)}px ${FONT}`;
+    cx.fillText(t.c.name + (mine ? " ✓" : ""), t.x + t.w / 2, t.y + t.h - hs * 1.25);
+  });
+  cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; cx.fillStyle = "#5a5e6b";
+  cx.fillText("Arrows pick · Enter or click chooses · Esc cancels", (x0 + x1) / 2, y1 - k * 4);
+  cx.textAlign = "left";
+}
+const tmp = document.createElement("canvas");
+function openChooser() { chooser = { sel: Math.max(0, CHARACTERS.findIndex(c => c.id === avatar)) }; keys.clear(); }
+function choose(i) { setAvatar(CHARACTERS[i].id); chooser = null; }
 
 const sx = wxp => (wxp - cam.x) * Z, sy = wyp => (wyp - cam.y) * Z;   // world pixels -> screen pixels
 function bubble(text, wxp, wyp, col) {        // speech bubble above a world point, drawn at screen scale
@@ -1153,7 +1265,8 @@ function frame(now) {
   cx.drawImage(world, -cam.x * Z, -cam.y * Z, world.width * Z, world.height * Z);
   drawOverlay(now);
   if (fullMap) drawWorldMap(now);
-  if (!dialog) drawZoomButtons(now);
+  if (!dialog && !chooser) drawZoomButtons(now);
+  if (chooser) drawChooser(now);
   requestAnimationFrame(frame);
 }
 const stateKey = () => state.sessions.slice(0, MAX_ROOMS).map(s => s.sid + ":" + s.name).join(",") + "|" + !!state.research;
