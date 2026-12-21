@@ -57,6 +57,34 @@ def find_office(root):
     return None
 
 
+SESSIONS_DIR = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"), "sessions")
+
+
+def session_name(data):
+    """The session's own name (set with claude -n or /rename): from the hook input if it carries one, else from Claude
+    Code's file for the running session (<config dir>/sessions/<pid>.json with sessionId and name). "" if unknown."""
+    name = data.get("session_name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()[:60]
+    full = str(data.get("session_id", ""))
+    if not full:
+        return ""
+    try:
+        files = [f for f in os.listdir(SESSIONS_DIR) if f.endswith(".json")]
+    except OSError:
+        return ""
+    first = f"{os.getppid()}.json"                 # usually the parent Claude Code process's own file; else look at all
+    for f in sorted(files, key=lambda f: f != first)[:500]:
+        try:
+            with open(os.path.join(SESSIONS_DIR, f), encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and str(d.get("sessionId", "")) == full:
+            return str(d.get("name") or "").strip()[:60]
+    return ""
+
+
 def detail(tool, inp):
     """A few words saying what a tool call is doing, without its contents."""
     if not isinstance(inp, dict):
@@ -240,6 +268,13 @@ def main():
             m = LANE_RE.match(str(data.get("prompt", "")))
             if m:
                 row["lane"] = m.group(1)
+        if ev in ("SessionStart", "UserPromptSubmit", "Stop"):  # its own name, so a resume or a /rename keeps it right
+            try:
+                name = session_name(data)
+            except Exception:
+                name = ""
+            if name:
+                row["sname"] = name
     if data.get("agent_type"):
         row["type"] = str(data["agent_type"])[:40]
     if ev in ("PreToolUse", "PermissionRequest"):

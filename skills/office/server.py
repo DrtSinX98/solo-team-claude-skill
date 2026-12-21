@@ -257,8 +257,58 @@ def guest_roles(root):
 
 
 def new_session(sid, ts):
-    return {"sid": sid, "name": "", "lane": "", "dir": "", "branch": "", "start": ts, "last": ts, "ended": None,
+    return {"sid": sid, "name": "", "rname": "", "lane": "", "dir": "", "branch": "", "start": ts, "last": ts, "ended": None,
             "state": "idle", "since": None, "action": "", "recent": [], "note": "", "runs": []}
+
+
+SESSIONS_DIR = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"), "sessions")
+_live = {}                       # file -> (mtime, session id, name)
+
+
+def live_names():
+    """Running Claude Code sessions' own names (set with -n or /rename), keyed like the events' sid (first 12 chars),
+    from Claude Code's session files (<config dir>/sessions/<pid>.json: sessionId, name). Read-only; {} if unreadable."""
+    out, seen = {}, set()
+    try:
+        files = [f for f in os.listdir(SESSIONS_DIR) if f.endswith(".json")][:500]
+    except OSError:
+        return out
+    for f in files:
+        path = os.path.join(SESSIONS_DIR, f)
+        seen.add(path)
+        try:
+            mt = os.path.getmtime(path)
+            if path not in _live or _live[path][0] != mt:
+                d = json.load(open(path, encoding="utf-8"))
+                _live[path] = (mt, str(d.get("sessionId", ""))[:12], str(d.get("name") or "").strip()[:60])
+        except (OSError, ValueError, AttributeError):
+            continue
+        _, sid, name = _live[path]
+        if sid and name:
+            out[sid] = name
+    for gone in set(_live) - seen:
+        _live.pop(gone, None)
+    return out
+
+
+LANE_ROW = re.compile(r"^\|\s*`([a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?)`\s*\|")
+
+
+def lane_addresses(root):
+    """Lane address -> lane, from the "Sessions and lanes" table in the project's CLAUDE.md (api-auth -> api/auth).
+    An address that two lanes share maps to None: ambiguous, so never guessed."""
+    out = {}
+    try:
+        text = open(os.path.join(root, "CLAUDE.md"), encoding="utf-8").read()
+    except OSError:
+        return out
+    m = re.search(r"^##[^\n]*Sessions and lanes[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    for line in (m.group(1) if m else "").splitlines():
+        r = LANE_ROW.match(line)
+        if r and r.group(1) != "lead":
+            addr = r.group(1).replace("/", "-")
+            out[addr] = None if addr in out and out[addr] != r.group(1) else r.group(1)
+    return out
 
 
 def build_state(root):
@@ -271,6 +321,7 @@ def build_state(root):
     pending = {}                   # (session, agent type) -> deque of task descriptions from Agent calls
     mail = []
     guests = guest_roles(root)
+    lanes = lane_addresses(root)
     caller = {}                    # role -> session id that last consulted it
     for e in events:
         ev, aid, sid = e.get("ev"), e.get("aid"), e.get("sid", "")
@@ -291,12 +342,16 @@ def build_state(root):
             caller[e["guest"]] = sid
             mail.append({"id": f"{sid}-{ts}-g", "ts": ts, "sid": sid, "to_spot": e["guest"], "aid": "", "to": e["guest"], "about": ""})
         s = sessions.get(sid)
-        if s is None or (ev == "SessionStart" and s["ended"]):
+        if s is None:                  # a resume or restart (SessionStart again under the same id) keeps who it is
             s = sessions[sid] = new_session(sid, ts)
         s["last"] = max(s["last"], ts)
         for k in ("dir", "branch", "lane"):
             if e.get(k):
                 s[k] = e[k]
+        if e.get("sname"):             # its own name, as the hook last saw it (a /rename shows up here)
+            s["rname"] = e["sname"]
+            if not s["lane"] and lanes.get(s["rname"]):   # named after a lane (api-auth): that lane, kept after a rename
+                s["lane"] = lanes[s["rname"]]
         if ev == "PreToolUse" and not aid and e.get("tool") in ("Agent", "Task"):
             pending.setdefault((sid, e.get("spawn", "general-purpose")), deque()).append(e.get("task", ""))
         if ev == "PreToolUse" and e.get("tool") == "SendMessage" and e.get("to"):
@@ -369,21 +424,33 @@ def build_state(root):
     last_by_type = {}
     for r in history:
         last_by_type.setdefault(r["type"], r)
-    shown, used = [], set()
+    live = live_names()
+    shown = []
     for s in sorted(sessions.values(), key=lambda s: s["start"]):
         if s["ended"] and not s["runs"] or not s["ended"] and now - s["last"] > SESSION_GONE_S and not s["runs"]:
             continue
         if s["state"] == "working" and now - s["last"] > PLANNER_IDLE_S and not s.get("rid"):
             s["state"], s["action"] = "idle", ""
-        base = s["lane"].replace("/", "-") or ("lead" if s["dir"] in ("", main_dir) else s["dir"])   # a sub-lane's address: api/auth -> api-auth
+        s["rname"] = live.get(s["sid"]) or s["rname"]          # its real name: the running session's, else the last one recorded
+        if not s["lane"] and lanes.get(s["rname"]):           # named after a lane (api-auth): that lane, if unambiguous
+            s["lane"] = lanes[s["rname"]]
         s["parent"] = s["lane"].split("/")[0] if "/" in s["lane"] else ""
-        name, n = base, 2
-        while name in used:
-            name, n = f"{base} {n}", n + 1
-        used.add(name)
-        s["name"], s["kind"] = name, "senior" if s["lane"] else "lead" if base == "lead" else "session"
-        s["runs"].sort(key=lambda r: r["start"])
         shown.append(s)
+    # names: the real name, then the lane's address, then the folder, then the short id. Only two live sessions
+    # with the same real name get " 2"; a fallback that is taken moves on to the next one, so nobody shares a name.
+    used = {s["rname"] for s in shown if s["rname"]}
+    seen_real = Counter()
+    for s in shown:
+        if s["rname"]:
+            seen_real[s["rname"]] += 1
+            k = seen_real[s["rname"]]
+            name = s["rname"] if k == 1 else f"{s['rname']} {k}"
+        else:
+            name = next((c for c in (s["lane"].replace("/", "-"), s["dir"] or main_dir) if c and c not in used), s["sid"][:8])
+        used.add(name)
+        unnamed_main = not s["rname"] and not s["lane"] and s["dir"] in ("", main_dir) and "lead" not in used
+        s["name"], s["kind"] = name, "senior" if s["lane"] else "lead" if s["rname"] == "lead" or unnamed_main else "session"
+        s["runs"].sort(key=lambda r: r["start"])
     kids = {}                                   # sub-lanes go right after their parent, so their offices adjoin
     for s in shown:
         if s["parent"] and any(p["lane"] == s["parent"] for p in shown):
@@ -402,7 +469,7 @@ def build_state(root):
                 recent_mail.append(m)
             continue
         m["from"] = names.get(m["sid"], "")
-        target = next((s for s in shown if s["name"] == m["to"] or s["lane"] == m["to"]), None)
+        target = next((s for s in shown if m["to"] in (s["name"], s["rname"], s["lane"], s["lane"].replace("/", "-")) and m["to"]), None)
         if m["aid"] or not target or target["sid"] == m["sid"]:
             continue                       # a subagent message, or one to a session not on screen
         m["to_sid"] = target["sid"]
