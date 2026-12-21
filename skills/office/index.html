@@ -13,7 +13,7 @@
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk, T to send a message"></canvas>
+<canvas id="c" aria-label="Office view: move with the arrow keys or WASD, press E or Space to talk, T to send a message, + and − to zoom, M for the world map"></canvas>
 <input id="say" maxlength="1000" autocomplete="off" aria-label="Message: Enter sends, Esc cancels">
 <script>
 "use strict";
@@ -34,7 +34,8 @@ const cv = document.getElementById("c"), cx = cv.getContext("2d");
 const world = document.createElement("canvas"), wx = world.getContext("2d");
 const bg = document.createElement("canvas"), bx = bg.getContext("2d"), bx_ = bx;
 
-let S = 3;                     // screen pixels per world pixel
+let S = 3;                     // screen pixels per world pixel, at normal zoom (the HUD and text keep this size)
+let Z = 3, zoomStep = 0, fullMap = false, zoomShown = -1e9;   // the world's scale on screen: S plus zoom steps, or the whole map fitted
 let MW = MAIN_W + LOUNGE_MIN + 1;    // building width in tiles (grows with the offices)
 let state = null, offline = false, mapKey = "";
 let cur = new URLSearchParams(location.search).get("p") || "";   // the project whose office you're in
@@ -345,11 +346,26 @@ addEventListener("keydown", e => {
     else if (e.key === "e" || e.key === "E" || e.key === " " || e.key === "Enter") advanceDialog();
     return;
   }
+  if (e.key === "+" || e.key === "=") return zoom(1);
+  if (e.key === "-" || e.key === "_") return zoom(-1);
+  if (e.key === "0") return zoom(0);
+  if (e.key === "m" || e.key === "M" || e.key === "Escape" && fullMap) return toggleMap();
+  if (fullMap) return;                     // the map is open: nothing else moves
   if (DIRS[e.key]) keys.add(DIRS[e.key]);
   if (e.key === "e" || e.key === "E" || e.key === " " || e.key === "Enter") interact();
   if (e.key === "t" || e.key === "T") { e.preventDefault(); quickTalk(); }
 });
 addEventListener("keyup", e => { if (DIRS[e.key]) keys.delete(DIRS[e.key]); });
+let wheelSum = 0;                // the mouse wheel or a trackpad pinch zooms, a step per notch
+cv.addEventListener("wheel", e => {
+  e.preventDefault(); wheelSum += e.deltaY;
+  if (Math.abs(wheelSum) >= 60) { zoom(wheelSum < 0 ? 1 : -1); wheelSum = 0; }
+}, { passive: false });
+cv.addEventListener("click", e => {   // the zoom and map buttons
+  const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
+  const b = zoomButtons().find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+  if (b && !dialog && (!fullMap || b.act === toggleMap)) b.act();
+});
 addEventListener("blur", () => keys.clear());
 
 const DV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
@@ -382,7 +398,7 @@ function floorsFor(n) {           // a floor for the main office and lounge, one
   return clamp((n ? Math.ceil(n / cols) : 0) + 1, 1, 5);
 }
 const campusKey = () => campus.map(o => `${o.id}:${o.sessions}:${o.rooms}`).join(",");
-function buildOutside() {         // a small town: a building per project on the map, roads between their doors
+function buildOutside(into = bg) {   // a small town: a building per project on the map, roads between their doors
   const cols = clamp(campus.length, 1, OUT_COLS), rowsN = Math.max(1, Math.ceil(campus.length / OUT_COLS));
   const span = cols * BLD_W + (cols - 1) * GAP;
   MW = Math.max(34, span + 10);
@@ -418,9 +434,10 @@ function buildOutside() {         // a small town: a building per project on the
   for (const b of bldgs) { map[b.doorY][b.doorX] = "D"; map[b.doorY + 2][b.doorX + 3] = "N"; }   // its door and its sign
   if (!campus.length) map[doorY][Math.floor(MW / 2)] = "N";
   desks = []; spots = [];
-  bg.width = world.width = MW * T; bg.height = world.height = MH * T;
-  const g = bx_;
-  g.fillStyle = "#1b1d24"; g.fillRect(0, 0, bg.width, bg.height);
+  into.width = MW * T; into.height = MH * T;
+  if (into === bg) { world.width = MW * T; world.height = MH * T; }
+  const g = into.getContext("2d");
+  g.fillStyle = "#1b1d24"; g.fillRect(0, 0, into.width, into.height);
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) drawGround(g, map[y][x], x, y);
   for (const b of bldgs) drawBuilding(g, b);
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if (map[y][x] === "E") drawTree(g, x * T, y * T);
@@ -880,7 +897,7 @@ function drawPlayer(g) {
   if (player.dir !== "up") { const cx0 = player.dir === "left" ? X + 1 : player.dir === "right" ? X + 7 : X + 4; g.fillRect(cx0, Y + 1, 4, 1); }
 }
 
-const sx = wxp => (wxp - cam.x) * S, sy = wyp => (wyp - cam.y) * S;   // world pixels -> screen pixels
+const sx = wxp => (wxp - cam.x) * Z, sy = wyp => (wyp - cam.y) * Z;   // world pixels -> screen pixels
 function bubble(text, wxp, wyp, col) {        // speech bubble above a world point, drawn at screen scale
   const fs = Math.max(11, Math.round(S * 3.6)); cx.font = `600 ${fs}px ${FONT}`;
   const w = cx.measureText(text).width + fs, h = fs * 1.7, x = clamp(sx(wxp) - w / 2, 4, cv.width - w - 4), y = sy(wyp) - h - 6;
@@ -916,19 +933,21 @@ function insideOverlay(now, small) {
   }
   const landed = {};
   for (const f of flights) if (f.landed) landed[f.to] = f.from;
+  const detail = Z >= S;                    // zoomed out: room names and the flags that need you, not every label
   for (const d of desks) {
     const st = deskState(d), s = st.state, label = deskLabel(d), cxw = d.dx * T + T / 2;
-    if (label) plate(label, cxw, d.dy * T + 16, STATE_COL[s] || "#ddd", small);
+    if (label && detail) plate(label, cxw, d.dy * T + 16, STATE_COL[s] || "#ddd", small);
     const top = d.sy * T - 2 - (s === "waiting" ? Math.abs(Math.sin(now / 200)) * 3 : 0);
     if (d.kind === "senior" && landed[d.sid] !== undefined) bubble(`✉ from ${alias(landed[d.sid])}`, cxw, top, "#8aa0c8");
     else if (s === "waiting") bubble("!", cxw, top, STATE_COL.waiting);
-    else if (s === "working" && st.action) bubble(short(st.action, 24), cxw, top, STATE_COL.working);
+    else if (s === "working" && st.action && detail) bubble(short(st.action, 24), cxw, top, STATE_COL.working);
     else if (s === "done") bubble("✓ done", cxw, top, STATE_COL.done);
     else if (s === "partial") bubble("~ partial", cxw, top, STATE_COL.partial);
     else if (s === "blocked") bubble("✗ blocked", cxw, top, STATE_COL.blocked);
   }
   const n = pendingCount(); if (n) plate(`${n} waiting`, (LX + 18.5) * T, (BOARD_Y + 1) * T, "#f6ad55", small);
   const more = moreSessions().length; if (more) plate(`+${more} more`, (LX + 4) * T, BOARD_Y * T - 12, "#f6ad55", small);   // on the ticket board
+  if (!detail) return;
   coffeeBubble((LX + 21.5) * T, BOARD_Y * T - 8, now);
   for (const role of Object.keys(SPOTS)) {
     const sp = SPOTS[role], m = guestMood(role, now);
@@ -944,6 +963,11 @@ function drawOverlay(now) {
   else for (const b of bldgs) {        // the name over each door; a flag when someone in there waits for you
     const live = campus.find(o => o.id === b.id) || b, flag = live.waiting && Math.floor(now / 500) % 2;
     plate(live.waiting ? `! ${b.name} · ${live.waiting} waiting` : b.name, (b.doorX + 0.5) * T, (b.doorY - 1.6) * T, live.waiting ? (flag ? "#f6ad55" : "#e0913a") : "#ffe7a3", small);
+  }
+  if (Z < S) {                         // zoomed out: where you are
+    const px = player.px + T / 2, py = player.py + T / 2, r = 6 + Math.abs(Math.sin(now / 250)) * 4;
+    cx.strokeStyle = "#ffe7a3"; cx.lineWidth = 2; cx.beginPath(); cx.arc(sx(px), sy(py), r, 0, Math.PI * 2); cx.stroke();
+    plate("you", px, py + T / 2, "#ffe7a3", small);
   }
   // HUD: project, recording, sessions
   cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top"; cx.textAlign = "left";
@@ -985,7 +1009,7 @@ function drawOverlay(now) {
     });
   }
   if (!dialog) {
-    cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; const hint = "Arrows / WASD move · E talk · T message · Esc close";
+    cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; const hint = "Arrows / WASD move · E talk · T message · +/− zoom · M world map · Esc close";
     const w = cx.measureText(hint).width + 16; cx.fillStyle = "rgba(20,22,28,0.7)"; cx.fillRect(cv.width / 2 - w / 2, cv.height - hs * 1.8 - 6, w, hs * 1.6);
     cx.fillStyle = "#cfd3dc"; cx.fillText(hint, cv.width / 2 - w / 2 + 8, cv.height - hs * 1.8 - 6 + hs * 0.35);
   }
@@ -1024,6 +1048,89 @@ function drawDialog(now) {
   cx.fillText(`${dialog.page + 1}/${dialog.pages.length}`, x + w - pad - fs * 2.6, y + pad * 0.5);
 }
 
+// ---------- zoom and full map ----------
+function worldScale() {          // screen pixels per world pixel: S with the zoom steps (whole pixels, so the art stays crisp)
+  return clamp(S + zoomStep, 1, S * 2);
+}
+function zoom(d) {               // +1 in, -1 out, 0 back to normal; leaves the full map
+  fullMap = false;
+  zoomStep = d ? clamp(S + zoomStep + d, 1, S * 2) - S : 0;
+  zoomShown = performance.now();
+}
+function toggleMap() {           // the world map: the whole town, whether you're inside an office or out
+  fullMap = !fullMap; keys.clear();
+  if (fullMap) fetchCampus();
+}
+let townCv = null, townKey = null, townB = [];
+function townMap() {             // the town drawn once per change of its buildings, apart from the scene you're in
+  const key = campusKey();
+  if (townCv && townKey === key) return townCv;
+  const keep = { map, MW, MH, bldgs, desks, spots, outKey };
+  townCv = document.createElement("canvas"); buildOutside(townCv);
+  townB = bldgs; townKey = key;
+  ({ map, MW, MH, bldgs, desks, spots, outKey } = keep);
+  return townCv;
+}
+function screenPlate(text, x, y, col, size) {   // a name tag at a screen point (centre, top)
+  cx.font = `600 ${size}px ${FONT}`; cx.textAlign = "center"; cx.textBaseline = "top";
+  const lw = cx.measureText(text).width + 8;
+  cx.fillStyle = "rgba(20,22,28,0.78)"; cx.fillRect(x - lw / 2, y, lw, size + 4);
+  cx.fillStyle = col; cx.fillText(text, x, y + 2); cx.textAlign = "left";
+}
+function drawWorldMap(now) {     // every project's building, named, flagged when someone waits, and where you are
+  const hs = Math.max(11, Math.round(S * 3.6)), small = Math.max(10, Math.round(S * 3.2)), top = hs * 3.4;
+  const c = townMap(), fit = Math.min((cv.width - 32) / c.width, (cv.height - top - hs * 2.6) / c.height);
+  const k = fit >= 1 ? Math.floor(fit) : fit, w = c.width * k, h = c.height * k;
+  const x0 = Math.round((cv.width - w) / 2), y0 = Math.round(top + (cv.height - top - hs * 2.6 - h) / 2);
+  cx.fillStyle = "#14161c"; cx.fillRect(0, 0, cv.width, cv.height);
+  cx.imageSmoothingEnabled = false; cx.drawImage(c, x0, y0, w, h);
+  cx.strokeStyle = "#ffe7a3"; cx.lineWidth = 2; cx.strokeRect(x0 - 1, y0 - 1, w + 2, h + 2);
+  const at = (tx, ty) => [x0 + tx * T * k, y0 + ty * T * k];
+  for (const b of townB) {
+    const live = campus.find(o => o.id === b.id) || b, flag = Math.floor(now / 500) % 2, [px, py] = at(b.doorX + 0.5, b.y0);
+    screenPlate(live.waiting ? `! ${b.name} · ${live.waiting} waiting` : `${b.name} · ${live.sessions} session${live.sessions === 1 ? "" : "s"}`,
+                px, py - small - 8, live.waiting ? (flag ? "#f6ad55" : "#e0913a") : "#ffe7a3", small);
+  }
+  const mine = scene === "in" && townB.find(b => b.id === cur);          // you: your building inside, your spot outside
+  const [yx, yy] = mine ? at(mine.doorX + 0.5, mine.doorY + 0.5) : scene === "out" ? at(player.px / T + 0.5, player.py / T + 0.5) : [-99, -99];
+  if (yx > 0) {
+    const r = 5 + Math.abs(Math.sin(now / 250)) * 4;
+    cx.strokeStyle = "#ffe7a3"; cx.lineWidth = 3; cx.beginPath(); cx.arc(yx, yy, r, 0, Math.PI * 2); cx.stroke();
+    cx.fillStyle = "#e5484d"; cx.beginPath(); cx.arc(yx, yy, 3, 0, Math.PI * 2); cx.fill();
+    screenPlate(mine ? "you are here (inside)" : "you are here", yx, yy + 10, "#ffe7a3", small);
+  }
+  const ns = campus.reduce((a, o) => a + o.sessions, 0);
+  cx.font = `700 ${hs}px ${FONT}`; cx.textBaseline = "top"; cx.textAlign = "left"; cx.fillStyle = "#f4efe6";
+  cx.fillText(`World map · ${campus.length} office${campus.length === 1 ? "" : "s"} · ${ns} session${ns === 1 ? "" : "s"}`, 18, hs);
+  cx.font = `500 ${Math.round(hs * 0.8)}px ${FONT}`; cx.fillStyle = "#cfd3dc";
+  const hint = "M or Esc closes the map", hw = cx.measureText(hint).width;
+  cx.fillText(hint, cv.width / 2 - hw / 2, cv.height - hs * 1.6);
+}
+function zoomButtons() {         // bottom right: − + map, and the zoom level
+  const hs = Math.max(11, Math.round(S * 3.6)), b = Math.round(hs * 1.9), gap = 6, y = cv.height - b - 8;
+  const x0 = cv.width - 8 - (b * 2 + Math.round(b * 1.9) + gap * 2);
+  return [{ label: "−", x: x0, y, w: b, h: b, act: () => zoom(-1) },
+          { label: "+", x: x0 + b + gap, y, w: b, h: b, act: () => zoom(1) },
+          { label: fullMap ? "close" : "map", x: x0 + (b + gap) * 2, y, w: Math.round(b * 1.9), h: b, act: toggleMap, on: fullMap }];
+}
+function drawZoomButtons(now) {
+  const hs = Math.max(11, Math.round(S * 3.6)), bs = zoomButtons();
+  cx.textAlign = "center"; cx.textBaseline = "middle";
+  for (const b of bs) {
+    if (fullMap && b.act !== toggleMap) continue;              // on the map, only its close button
+    cx.fillStyle = b.on ? "rgba(255,231,163,0.92)" : "rgba(20,22,28,0.78)"; roundRect(b.x, b.y, b.w, b.h, 6); cx.fill();
+    cx.fillStyle = b.on ? "#22242c" : "#f4efe6"; cx.font = `700 ${b.label.length > 1 ? Math.round(hs * 0.85) : hs * 1.3}px ${FONT}`;
+    cx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1);
+  }
+  if (now - zoomShown < 1500 && !fullMap) {   // the level, briefly, after a change
+    const t = `zoom ${Math.round(Z / S * 100)}%`;
+    cx.font = `600 ${Math.round(hs * 0.85)}px ${FONT}`; const w = cx.measureText(t).width + 16, x = bs[0].x - w - 6;
+    cx.fillStyle = "rgba(20,22,28,0.78)"; roundRect(x, bs[0].y, w, bs[0].h, 6); cx.fill();
+    cx.fillStyle = "#ffe7a3"; cx.fillText(t, x + w / 2, bs[0].y + bs[0].h / 2 + 1);
+  }
+  cx.textAlign = "left"; cx.textBaseline = "top";
+}
+
 // ---------- loop, camera, resize, polling ----------
 function resize() {
   S = Math.max(2, Math.floor(Math.min(innerWidth / (VW * T), innerHeight / (VH * T))));
@@ -1032,18 +1139,21 @@ function resize() {
 }
 addEventListener("resize", () => { resize(); if (sayBox.style.display === "block") placeSayBox(); });
 function follow() {               // the camera keeps the player in view, as in the old handheld games
-  const vw = VW * T, vh = VH * T, ww = MW * T, wh = MH * T;
+  const vw = cv.width / Z, vh = cv.height / Z, ww = MW * T, wh = MH * T;
   cam.x = ww <= vw ? (ww - vw) / 2 : clamp(Math.round(player.px + T / 2 - vw / 2), 0, ww - vw);
   cam.y = wh <= vh ? (wh - vh) / 2 : clamp(Math.round(player.py + T / 2 - vh / 2), 0, wh - vh);
 }
 function frame(now) {
   updatePlayer(now);
+  Z = worldScale();
   follow();
   drawWorld(now);
   cx.imageSmoothingEnabled = false;
   cx.fillStyle = "#1b1d24"; cx.fillRect(0, 0, cv.width, cv.height);
-  cx.drawImage(world, -cam.x * S, -cam.y * S, world.width * S, world.height * S);
+  cx.drawImage(world, -cam.x * Z, -cam.y * Z, world.width * Z, world.height * Z);
   drawOverlay(now);
+  if (fullMap) drawWorldMap(now);
+  if (!dialog) drawZoomButtons(now);
   requestAnimationFrame(frame);
 }
 const stateKey = () => state.sessions.slice(0, MAX_ROOMS).map(s => s.sid + ":" + s.name).join(",") + "|" + !!state.research;
@@ -1070,6 +1180,7 @@ async function pollOnce() {
       }
       return;
     }
+    if (fullMap) fetchCampus();                                // the map is open: keep the town's counts live
     const st = await fetchState(cur);
     if (scene !== "in") return;                                // walked out while waiting for it
     if (!st) return goOutside(true);                           // this project left the map

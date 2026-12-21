@@ -30,7 +30,7 @@ Paths: the server and page are in `${CLAUDE_SKILL_DIR}` (if the variable is not 
    ```
    If the health check fails, show the last lines of `$D/server.log` and stop.
 5. **Open the browser** on this project's office: `open "http://127.0.0.1:$PORT/?p=$ID"` on macOS, `xdg-open` on Linux, `start` on Windows. If that fails, just give the link.
-6. **Report** in two lines: the link, and the controls (arrow keys or WASD to walk; E or Space to open a desk, a board or the mailbox and pick an action; T to message whoever you face; Esc to close; the lounge's main door leads outside to the other projects' offices).
+6. **Report** in two lines: the link, and the controls (arrow keys or WASD to walk; E or Space to open a desk, a board or the mailbox and pick an action; T to message whoever you face; + and − (or the mouse wheel) to zoom, M for the world map; Esc to close; the lounge's main door leads outside to the other projects' offices).
 
 ## Stop (`/solo-team:office stop`)
 
